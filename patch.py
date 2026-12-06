@@ -136,6 +136,14 @@ class MainActivity : FlutterActivity() {
                         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
                         startActivityForResult(i, rcFile)
                     }
+                    "openSettings" -> {
+                        try {
+                            val i = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                            i.data = Uri.parse("package:" + packageName)
+                            startActivity(i)
+                            result.success(true)
+                        } catch (e: Exception) { result.success(false) }
+                    }
                     "timezone" -> result.success(java.util.TimeZone.getDefault().id)
                     "batteryIgnored" -> {
                         val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
@@ -183,7 +191,7 @@ class MainActivity : FlutterActivity() {
                 try {
                     val base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
                     val proj = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST)
-                    contentResolver.query(base, proj, MediaStore.Audio.Media.DURATION + " > 0", null,
+                    contentResolver.query(base, proj, null, null,
                         MediaStore.Audio.Media.TITLE + " COLLATE NOCASE ASC")?.use { c ->
                         while (c.moveToNext()) {
                             val id = c.getLong(0)
