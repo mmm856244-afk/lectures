@@ -1,3 +1,7 @@
+# ============================================================
+#  Timetable AI - Designed and developed by Mahmoud Ahmed Hassan
+#  (c) 2026 Mahmoud Ahmed Hassan. All rights reserved.
+# ============================================================
 import os
 import re
 import shutil
@@ -35,6 +39,7 @@ recv = '''<receiver android:exported="false" android:name="com.dexterous.flutter
 s = s.replace('</application>', recv + '</application>', 1)
 import re
 s = re.sub(r'android:label="[^"]*"', 'android:label="جدول BUA"', s, count=1)
+s = re.sub(r'(<application[^>]*>)', r'\1\n        <meta-data android:name="app.author" android:value="Mahmoud Ahmed Hassan"/>', s, count=1)
 open(p, 'w', encoding='utf-8').write(s)
 
 # 2) تفعيل desugaring اللي مكتبة الإشعارات محتاجاها
@@ -59,7 +64,8 @@ for name in ['android/app/build.gradle', 'android/app/build.gradle.kts']:
 
 # 3) كود أندرويد لاختيار صوت المنبه (نغمات الموبايل + أي ملف صوت/أغنية)
 import glob, re
-KOTLIN = r'''package __PKG__
+KOTLIN = r'''// Designed and developed by Mahmoud Ahmed Hassan. All rights reserved.
+package __PKG__
 
 import android.Manifest
 import android.app.Activity
@@ -85,6 +91,8 @@ class MainActivity : FlutterActivity() {
     private val rcFile = 7102
     private val rcPerm = 7103
     private val rcTone = 7104
+    private val rcSched = 7106
+    private var pendingSched: MethodChannel.Result? = null
     private var pendingTone: MethodChannel.Result? = null
     private var pendingFile: MethodChannel.Result? = null
     private var pendingList: MethodChannel.Result? = null
@@ -135,6 +143,14 @@ class MainActivity : FlutterActivity() {
                         i.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*"))
                         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
                         startActivityForResult(i, rcFile)
+                    }
+                    "pickSchedule" -> {
+                        if (pendingSched != null) { result.error("busy", "busy", null); return@setMethodCallHandler }
+                        pendingSched = result
+                        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        i.addCategory(Intent.CATEGORY_OPENABLE)
+                        i.type = "*/*"
+                        startActivityForResult(i, rcSched)
                     }
                     "openSettings" -> {
                         try {
@@ -261,6 +277,23 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
+        if (requestCode == rcSched) {
+            val sr = pendingSched
+            pendingSched = null
+            if (sr == null) return
+            val sSrc = data?.data
+            if (resultCode != Activity.RESULT_OK || sSrc == null) { sr.success(null); return }
+            Thread {
+                try {
+                    val sName = displayName(sSrc)
+                    val sText = readScheduleText(sSrc, sName)
+                    runOnUiThread { sr.success(mapOf<String, String?>("name" to sName, "text" to sText)) }
+                } catch (e: Exception) {
+                    runOnUiThread { sr.error("fail", e.message, null) }
+                }
+            }.start()
+            return
+        }
         if (requestCode != rcFile) return
         val r = pendingFile
         pendingFile = null
@@ -276,6 +309,128 @@ class MainActivity : FlutterActivity() {
                 runOnUiThread { r.error("fail", e.message, null) }
             }
         }.start()
+    }
+
+    // قراءة ملف الجدول: xlsx أو csv أو نص عادي
+    private fun readScheduleText(uri: Uri, name: String): String {
+        if (name.lowercase().endsWith(".xls")) throw Exception("xls")
+        val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+        if (bytes.size > 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
+            return readXlsx(bytes)
+        }
+        var s = String(bytes, Charsets.UTF_8)
+        if (s.startsWith("\uFEFF")) s = s.substring(1)
+        return s
+    }
+
+    private fun readXlsx(bytes: ByteArray): String {
+        val files = HashMap<String, String>()
+        val zin = java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes))
+        var e = zin.nextEntry
+        while (e != null) {
+            val n = e.name
+            if (n == "xl/sharedStrings.xml" || (n.startsWith("xl/worksheets/sheet") && n.endsWith(".xml"))) {
+                files[n] = String(zin.readBytes(), Charsets.UTF_8)
+            }
+            e = zin.nextEntry
+        }
+        val shared: List<String> = files["xl/sharedStrings.xml"]?.let { parseShared(it) } ?: ArrayList<String>()
+        val key = if (files.containsKey("xl/worksheets/sheet1.xml")) "xl/worksheets/sheet1.xml"
+            else files.keys.filter { it.startsWith("xl/worksheets/sheet") }.sorted().firstOrNull() ?: return ""
+        return parseSheet(files[key]!!, shared)
+    }
+
+    private fun parseShared(xml: String): List<String> {
+        val out = ArrayList<String>()
+        val p = android.util.Xml.newPullParser()
+        p.setInput(java.io.StringReader(xml))
+        var cur = StringBuilder()
+        var inSi = false
+        var inT = false
+        var ev = p.eventType
+        while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+            if (ev == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                if (p.name == "si") { cur = StringBuilder(); inSi = true }
+                else if (p.name == "t" && inSi) inT = true
+            } else if (ev == org.xmlpull.v1.XmlPullParser.TEXT) {
+                if (inT) cur.append(p.text)
+            } else if (ev == org.xmlpull.v1.XmlPullParser.END_TAG) {
+                if (p.name == "t") inT = false
+                else if (p.name == "si") { out.add(cur.toString()); inSi = false }
+            }
+            ev = p.next()
+        }
+        return out
+    }
+
+    private fun colIndex(ref: String): Int {
+        var n = 0
+        for (ch in ref) {
+            if (ch in 'A'..'Z') n = n * 26 + (ch - 'A' + 1) else break
+        }
+        return if (n == 0) 0 else n - 1
+    }
+
+    // الخلايا الزمنية في إكسل أرقام كسرية (0.375 = 9:00)
+    private fun numToTime(s: String): String {
+        val d = s.trim().toDoubleOrNull() ?: return s
+        if (d > 0.0 && d < 1.0) {
+            val m = Math.round(d * 1440.0).toInt() % 1440
+            return (m / 60).toString() + ":" + (m % 60).toString().padStart(2, '0')
+        }
+        return s
+    }
+
+    private fun parseSheet(xml: String, shared: List<String>): String {
+        val p = android.util.Xml.newPullParser()
+        p.setInput(java.io.StringReader(xml))
+        val sb = StringBuilder()
+        var row = java.util.TreeMap<Int, String>()
+        var col = 0
+        var type = ""
+        var inV = false
+        var inT = false
+        var inIs = false
+        var vText = StringBuilder()
+        var ev = p.eventType
+        while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+            if (ev == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                when (p.name) {
+                    "row" -> row = java.util.TreeMap<Int, String>()
+                    "c" -> {
+                        col = colIndex(p.getAttributeValue(null, "r") ?: "")
+                        type = p.getAttributeValue(null, "t") ?: ""
+                        vText = StringBuilder()
+                    }
+                    "v" -> inV = true
+                    "is" -> inIs = true
+                    "t" -> if (inIs) inT = true
+                }
+            } else if (ev == org.xmlpull.v1.XmlPullParser.TEXT) {
+                if (inV || inT) vText.append(p.text)
+            } else if (ev == org.xmlpull.v1.XmlPullParser.END_TAG) {
+                when (p.name) {
+                    "v" -> inV = false
+                    "t" -> inT = false
+                    "is" -> inIs = false
+                    "c" -> {
+                        var cell = vText.toString()
+                        if (type == "s") cell = shared.getOrNull(cell.trim().toIntOrNull() ?: -1) ?: ""
+                        else if (type == "" || type == "n") cell = numToTime(cell)
+                        row[col] = cell.replace("\t", " ").replace("\n", " ").replace("\r", " ").trim()
+                    }
+                    "row" -> {
+                        if (row.isNotEmpty()) {
+                            val parts = ArrayList<String>()
+                            for (k in 0..row.lastKey()) parts.add(row[k] ?: "")
+                            sb.append(parts.joinToString("\t")).append("\n")
+                        }
+                    }
+                }
+            }
+            ev = p.next()
+        }
+        return sb.toString()
     }
 
     private fun displayName(uri: Uri): String {

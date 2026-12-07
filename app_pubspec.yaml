@@ -1,5 +1,9 @@
+# ============================================================
+#  Timetable AI - Designed and developed by Mahmoud Ahmed Hassan
+#  (c) 2026 Mahmoud Ahmed Hassan. All rights reserved.
+# ============================================================
 name: bua_schedule
-description: جدول محاضرات BUA (كل الجروبات)
+description: Timetable AI - designed by Mahmoud Ahmed Hassan
 publish_to: 'none'
 version: 1.1.0+2
 

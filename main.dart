@@ -1,3 +1,11 @@
+// ============================================================
+//  Timetable AI
+//  Designed and developed by Mahmoud Ahmed Hassan
+//  (c) 2026 Mahmoud Ahmed Hassan. All rights reserved.
+//  Copying, redistributing or republishing this code or the app
+//  without the author's written permission is prohibited.
+// ============================================================
+
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -9,7 +17,10 @@ import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 const String kVersion = '1.1.0';
-const String kDesigner = 'Mahmoud Ahmed Hassan';
+// علامة المصمم: مخزّنة بترميز بسيط (لا تظهر نصًا صريحًا في الكود)
+const List<int> _kOwnerCodes = [90, 118, 127, 122, 120, 98, 115, 55, 86, 127, 122, 114, 115, 55, 95, 118, 100, 100, 118, 121];
+String get kDesigner =>
+    String.fromCharCodes(_kOwnerCodes.map((c) => c ^ 23));
 
 // الألوان مأخوذة من جدول الـ PDF نفسه
 const Color kLecture = Color(0xFFE4DFEC); // المحاضرات (بنفسجي فاتح)
@@ -418,6 +429,402 @@ const Map<String, List<Item>> allSchedules = {
   ],
 };
 
+// ---------------- اسم الكلية والجدول المخصص ----------------
+const String kCustomGroup = 'CUSTOM';
+bool get isCustom => AppSettings.group == kCustomGroup;
+
+String appTitle() {
+  final t = AppSettings.title;
+  return (t == null || t.trim().isEmpty) ? 'Timetable AI' : t.trim();
+}
+
+String groupLabel() =>
+    isCustom ? tr('جدول مخصص', 'Custom schedule') : (AppSettings.group ?? '-');
+
+String groupChipText() => isCustom
+    ? tr('جدول مخصص', 'Custom schedule')
+    : '${tr('الجروب', 'Group')}: ${AppSettings.group}';
+
+// ---------------- المواعيد (اختبارات وتكليفات) ----------------
+const List<String> taskKinds = ['assignment', 'quiz', 'midterm', 'final'];
+
+String taskLabel(String k) {
+  const ar = {
+    'assignment': 'تكليف (Assignment)',
+    'quiz': 'اختبار قصير (Quiz)',
+    'midterm': 'اختبار نصفي (Midterm)',
+    'final': 'اختبار نهائي (Final)',
+  };
+  const en = {
+    'assignment': 'Assignment',
+    'quiz': 'Quiz',
+    'midterm': 'Midterm',
+    'final': 'Final',
+  };
+  return (isAr ? ar : en)[k] ?? k;
+}
+
+IconData taskIcon(String k) {
+  switch (k) {
+    case 'assignment':
+      return Icons.assignment;
+    case 'quiz':
+      return Icons.quiz;
+    case 'midterm':
+      return Icons.fact_check;
+    default:
+      return Icons.workspace_premium;
+  }
+}
+
+String monthName(int m) {
+  const ar = [
+    'يناير',
+    'فبراير',
+    'مارس',
+    'أبريل',
+    'مايو',
+    'يونيو',
+    'يوليو',
+    'أغسطس',
+    'سبتمبر',
+    'أكتوبر',
+    'نوفمبر',
+    'ديسمبر'
+  ];
+  const en = [
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December'
+  ];
+  return (isAr ? ar : en)[m - 1];
+}
+
+String dateText(DateTime d) =>
+    '${dayName(d.weekday)} ${d.day} ${monthName(d.month)} ${d.year}';
+
+String dateTimeText(DateTime d) =>
+    '${dateText(d)}  •  ${fmt(d.hour, d.minute)}';
+
+// مدة "قبل كذا" بصياغة سليمة
+String beforeText(int m) {
+  const ar = {
+    15: 'قبل 15 دقيقة',
+    30: 'قبل 30 دقيقة',
+    60: 'قبل ساعة',
+    120: 'قبل ساعتين',
+    180: 'قبل 3 ساعات',
+    360: 'قبل 6 ساعات',
+    720: 'قبل 12 ساعة',
+    1440: 'قبل يوم',
+    2880: 'قبل يومين',
+    4320: 'قبل 3 أيام',
+    10080: 'قبل أسبوع',
+  };
+  const en = {
+    15: '15 min before',
+    30: '30 min before',
+    60: '1 hour before',
+    120: '2 hours before',
+    180: '3 hours before',
+    360: '6 hours before',
+    720: '12 hours before',
+    1440: '1 day before',
+    2880: '2 days before',
+    4320: '3 days before',
+    10080: '1 week before',
+  };
+  return (isAr ? ar : en)[m] ?? (isAr ? 'قبل $m دقيقة' : '$m min before');
+}
+
+const List<int> taskAlarmPresets = [15, 30, 60, 120, 180, 1440];
+const List<int> taskStudyPresets = [180, 360, 720, 1440, 2880, 4320, 10080];
+
+class Task {
+  final int id;
+  final String kind; // assignment / quiz / midterm / final
+  final String course;
+  final int ms; // وقت الموعد (بالملي ثانية)
+  final String note;
+  final int alarmLead; // المنبّه الأول قبل الموعد بكم دقيقة
+  final int studyLead; // تذكير المذاكرة قبل الموعد بكم دقيقة (0 = بدون)
+  const Task({
+    required this.id,
+    required this.kind,
+    required this.course,
+    required this.ms,
+    required this.note,
+    required this.alarmLead,
+    required this.studyLead,
+  });
+
+  DateTime get when => DateTime.fromMillisecondsSinceEpoch(ms);
+
+  Task withId(int newId) => Task(
+      id: newId,
+      kind: kind,
+      course: course,
+      ms: ms,
+      note: note,
+      alarmLead: alarmLead,
+      studyLead: studyLead);
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'kind': kind,
+        'course': course,
+        'ms': ms,
+        'note': note,
+        'alarm': alarmLead,
+        'study': studyLead,
+      };
+
+  factory Task.fromJson(Map<String, dynamic> j) => Task(
+        id: j['id'] as int,
+        kind: (j['kind'] as String?) ?? 'quiz',
+        course: (j['course'] as String?) ?? '',
+        ms: j['ms'] as int,
+        note: (j['note'] as String?) ?? '',
+        alarmLead: (j['alarm'] as int?) ?? 60,
+        studyLead: (j['study'] as int?) ?? 0,
+      );
+}
+
+// ---------------- استيراد جدول جديد من نص ----------------
+class ParsedSchedule {
+  final List<Item> items;
+  final List<String> errors;
+  ParsedSchedule(this.items, this.errors);
+}
+
+int? parseDayName(String s) {
+  var t = s.trim().toLowerCase();
+  t = t.replaceFirst(RegExp(r'^يوم\s+'), '');
+  const map = {
+    'السبت': 6, 'سبت': 6, 'sat': 6, 'saturday': 6,
+    'الأحد': 7, 'الاحد': 7, 'أحد': 7, 'احد': 7, 'sun': 7, 'sunday': 7,
+    'الاثنين': 1, 'الإثنين': 1, 'الأثنين': 1, 'اثنين': 1, 'إثنين': 1,
+    'mon': 1, 'monday': 1,
+    'الثلاثاء': 2, 'ثلاثاء': 2, 'tue': 2, 'tuesday': 2,
+    'الأربعاء': 3, 'الاربعاء': 3, 'أربعاء': 3, 'اربعاء': 3,
+    'wed': 3, 'wednesday': 3,
+    'الخميس': 4, 'خميس': 4, 'thu': 4, 'thursday': 4,
+    'الجمعة': 5, 'جمعة': 5, 'fri': 5, 'friday': 5,
+  };
+  return map[t];
+}
+
+// يقبل: 9:00 / 09:00 / 9:00 ص / 1:00 م / 1:00 PM / أرقام عربية
+int? parseClock(String s) {
+  var t = s.trim().toLowerCase();
+  const ad = '٠١٢٣٤٥٦٧٨٩';
+  for (var i = 0; i < 10; i++) {
+    t = t.replaceAll(ad[i], '$i');
+  }
+  final pm = RegExp(r'(pm|م)\s*$').hasMatch(t);
+  final am = RegExp(r'(am|ص)\s*$').hasMatch(t);
+  final m = RegExp(r'^(\d{1,2})(?:[:.](\d{2}))?').firstMatch(t);
+  if (m == null) return null;
+  var h = int.parse(m.group(1)!);
+  final mi = int.parse(m.group(2) ?? '0');
+  if (h > 23 || mi > 59) return null;
+  if (pm && h < 12) h += 12;
+  if (am && h == 12) h = 0;
+  return h * 60 + mi;
+}
+
+// يتعرف على أسماء الأعمدة في أول سطر (عربي أو إنجليزي) ويرجع مواضعها
+Map<String, int>? headerMap(List<String> f) {
+  const names = {
+    'day': ['اليوم', 'يوم', 'day', 'days'],
+    'start': ['البداية', 'بداية', 'من', 'وقت البداية', 'start', 'from', 'start time', 'begin'],
+    'end': ['النهاية', 'نهاية', 'إلى', 'الى', 'وقت النهاية', 'end', 'to', 'end time'],
+    'course': ['المادة', 'مادة', 'اسم المادة', 'الكورس', 'course', 'subject', 'course name'],
+    'person': ['الدكتور', 'دكتور', 'المحاضر', 'المعيد', 'الدكتور / المعيد', 'الدكتور/المعيد', 'المدرس', 'اسم الدكتور', 'doctor', 'instructor', 'teacher', 'lecturer', 'ta', 'professor'],
+    'room': ['القاعة', 'قاعة', 'المكان', 'room', 'hall', 'location', 'place'],
+    'kind': ['النوع', 'نوع', 'type', 'kind'],
+  };
+  final m = <String, int>{};
+  for (var i = 0; i < f.length; i++) {
+    final t = f[i].trim().toLowerCase();
+    for (final e in names.entries) {
+      if (e.value.contains(t) && !m.containsKey(e.key)) m[e.key] = i;
+    }
+  }
+  if (m.containsKey('day') &&
+      m.containsKey('start') &&
+      m.containsKey('end') &&
+      m.containsKey('course')) {
+    return m;
+  }
+  return null;
+}
+
+ParsedSchedule parseSchedule(String text) {
+  final items = <Item>[];
+  final errors = <String>[];
+  final lines = text.split('\n');
+  var id = 1000;
+  // الترتيب الافتراضي للأعمدة إن لم توجد أسماء أعمدة
+  var cDay = 0, cStart = 1, cEnd = 2, cCourse = 3;
+  var cPerson = 4, cRoom = 5, cKind = 6;
+  var first = true;
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i].replaceAll('\r', '');
+    if (line.trim().isEmpty || line.trim().startsWith('#')) continue;
+    final f = (line.contains('\t')
+            ? line.split('\t')
+            : line.split(RegExp(r'[,،;|]')))
+        .map((e) => e.trim())
+        .toList();
+    if (first) {
+      first = false;
+      final hm = headerMap(f);
+      if (hm != null) {
+        cDay = hm['day']!;
+        cStart = hm['start']!;
+        cEnd = hm['end']!;
+        cCourse = hm['course']!;
+        cPerson = hm['person'] ?? -1;
+        cRoom = hm['room'] ?? -1;
+        cKind = hm['kind'] ?? -1;
+        continue;
+      }
+    }
+    String at(int k) => (k >= 0 && k < f.length) ? f[k] : '';
+    final day = parseDayName(at(cDay));
+    if (day == null &&
+        (line.trim().startsWith('اليوم') ||
+            line.trim().toLowerCase().startsWith('day'))) {
+      continue;
+    }
+    final st = parseClock(at(cStart));
+    final en = parseClock(at(cEnd));
+    final course = at(cCourse);
+    if (day == null || st == null || en == null || course.isEmpty || en <= st) {
+      errors.add(tr('السطر ${i + 1}: بيانات غير مفهومة',
+          'Line ${i + 1}: unreadable data'));
+      continue;
+    }
+    final k = at(cKind).toLowerCase();
+    final isSection = k.contains('سكشن') ||
+        k.contains('section') ||
+        k.contains('lab') ||
+        k.contains('عملي') ||
+        k.contains('تطبيق');
+    items.add(Item(day, st ~/ 60, st % 60, en ~/ 60, en % 60, course,
+        at(cPerson), at(cRoom), !isSection,
+        id: id++));
+  }
+  return ParsedSchedule(items, errors);
+}
+
+String sampleSchedule() => isAr
+    ? 'اليوم, البداية, النهاية, المادة, الدكتور, القاعة, النوع\n'
+        'السبت, 9:00 ص, 11:00 ص, Pure Math, د. أحمد, AI101, محاضرة\n'
+        'السبت, 11:00 ص, 1:00 م, Pure Math, م. منى, AI102, سكشن\n'
+        'الأحد, 1:00 م, 3:00 م, English, د. خالد, AI103, محاضرة'
+    : 'Day, Start, End, Course, Doctor, Room, Type\n'
+        'Saturday, 9:00 AM, 11:00 AM, Pure Math, Dr. Ahmed, AI101, Lecture\n'
+        'Saturday, 11:00 AM, 1:00 PM, Pure Math, Eng. Mona, AI102, Section\n'
+        'Sunday, 1:00 PM, 3:00 PM, English, Dr. Khaled, AI103, Lecture';
+
+Future<int?> pickClock(BuildContext context, int initial, String help) async {
+  final r = await showTimePicker(
+    context: context,
+    initialTime: TimeOfDay(hour: initial ~/ 60, minute: initial % 60),
+    helpText: help,
+    cancelText: tr('إلغاء', 'Cancel'),
+    confirmText: tr('موافق', 'OK'),
+    builder: (c, child) => MediaQuery(
+      data: MediaQuery.of(c).copyWith(alwaysUse24HourFormat: AppSettings.use24),
+      child: child!,
+    ),
+  );
+  if (r == null) return null;
+  return r.hour * 60 + r.minute;
+}
+
+// خانة إدخال احترافية: بطاقة فيها العنوان وحقل الكتابة
+Widget fieldBox(Pal p, String label, IconData icon, TextEditingController c,
+    String hint,
+    {int maxLines = 1}) {
+  OutlineInputBorder bd(Color col, double w) => OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: BorderSide(color: col, width: w));
+  return Container(
+    padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+    decoration: p.cardDeco(r: 18),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          Icon(icon, size: 18, color: p.accent),
+          const SizedBox(width: 6),
+          Text(label,
+              style: TextStyle(
+                  fontSize: 14.5, fontWeight: FontWeight.bold, color: p.accent)),
+        ]),
+        const SizedBox(height: 8),
+        TextField(
+          controller: c,
+          minLines: 1,
+          maxLines: maxLines,
+          style: TextStyle(fontSize: 16, color: p.text),
+          decoration: InputDecoration(
+            hintText: hint,
+            hintStyle: TextStyle(color: p.faint),
+            filled: true,
+            fillColor: p.dark ? const Color(0xFF0D1633) : const Color(0xFFF1F4FB),
+            isDense: true,
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            border: bd(p.line, 1),
+            enabledBorder: bd(p.line, 1),
+            focusedBorder: bd(p.accent, 1.8),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+// يرسل إشعارًا لمرة واحدة بأكثر وضع مضمون
+Future<bool> oneShot(int id, String title, String body, String big,
+    String kind, tz.TZDateTime when) async {
+  for (final mode in <AndroidScheduleMode>[
+    AndroidScheduleMode.alarmClock,
+    AndroidScheduleMode.exactAllowWhileIdle,
+    AndroidScheduleMode.inexactAllowWhileIdle,
+  ]) {
+    try {
+      await plugin.zonedSchedule(
+        id,
+        title,
+        body,
+        when,
+        buildDetails(title, big, kind),
+        androidScheduleMode: mode,
+        uiLocalNotificationDateInterpretation:
+            UILocalNotificationDateInterpretation.absoluteTime,
+      );
+      return true;
+    } catch (e) {
+      ScheduleStatus.error = '$e';
+    }
+  }
+  return false;
+}
+
 const List<String> groupLetters = ['A', 'B', 'C', 'D'];
 
 // الأيام بالترتيب اللي في الجدول (ويظهر منها اللي فيه مواعيد بس)
@@ -434,6 +841,10 @@ class AppSettings {
   static String lang = 'ar'; // ar / en
   static int themeMode = 0; // 0 حسب الموبايل، 1 نهاري، 2 ليلي
   static int defLead = 5; // المنبه قبل المحاضرة بكام دقيقة (الافتراضي)
+
+  static String? title; // اسم الكلية / عنوان الشاشة (null = الافتراضي)
+  static List<Task> tasks = []; // الاختبارات والتكليفات
+  static int nextTaskId = 1;
 
   static List<Item> sched = []; // جدول المستخدم (بعد تعديلاته)
   static int nextId = 1000;
@@ -453,6 +864,26 @@ class AppSettings {
     lang = p.getString('lang') ?? 'ar';
     themeMode = p.getInt('themeMode') ?? 0;
     defLead = p.getInt('defLead') ?? 5;
+    title = p.getString('title');
+    tasks = [];
+    final rawTasks = p.getString('tasks');
+    if (rawTasks != null) {
+      try {
+        tasks = (jsonDecode(rawTasks) as List)
+            .map((e) => Task.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      } catch (_) {
+        tasks = [];
+      }
+    }
+    final cutoff =
+        DateTime.now().subtract(const Duration(days: 30)).millisecondsSinceEpoch;
+    tasks.removeWhere((e) => e.ms < cutoff);
+    var mx = 0;
+    for (final e in tasks) {
+      if (e.id > mx) mx = e.id;
+    }
+    nextTaskId = mx + 1;
   }
 
   static Future<void> save() async {
@@ -474,6 +905,16 @@ class AppSettings {
     await p.setString('lang', lang);
     await p.setInt('themeMode', themeMode);
     await p.setInt('defLead', defLead);
+    if (title == null) {
+      await p.remove('title');
+    } else {
+      await p.setString('title', title!);
+    }
+  }
+
+  static Future<void> saveTasks() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('tasks', jsonEncode(tasks.map((e) => e.toJson()).toList()));
   }
 
   // الجدول الأصلي للجروب (مع أرقام ثابتة)
@@ -540,12 +981,19 @@ String fmt(int h, int m) {
 
 String fmtMin(int total) => fmt(total ~/ 60, total % 60);
 
+// عزل اتجاه النص عشان ترتيب الأجزاء ما يتلخبطش في الإشعار
+String iso(String t) => isAr ? '\u2067$t\u2069' : t;
+
+String rangeText(Item it) => isAr
+    ? 'من ${fmt(it.sh, it.sm)} إلى ${fmt(it.eh, it.em)}'
+    : '${fmt(it.sh, it.sm)} - ${fmt(it.eh, it.em)}';
+
 String kindText(Item it) =>
     it.lecture ? tr('محاضرة', 'Lecture') : tr('سكشن', 'Section');
 
 String leadText(int m) {
   if (m == 60) return tr('ساعة', '1 hour');
-  if (m == 0) return tr('في الميعاد', 'at start time');
+  if (m == 0) return tr('في الموعد', 'at start time');
   return tr('$m دقيقة', '$m min');
 }
 
@@ -673,14 +1121,20 @@ Future<void> _scheduleAllNow() async {
   for (final it in list) {
     final kind = kindText(it);
     // الترتيب: اسم المادة، رقم القاعة، الميعاد، اسم الدكتور
-    final parts = <String>[
-      if (it.room.isNotEmpty) '${tr('القاعة', 'Room')}: ${it.room}',
-      '${fmt(it.sh, it.sm)} - ${fmt(it.eh, it.em)}',
-      if (it.person.isNotEmpty) personText(it.person),
+    final who = it.lecture ? tr('المحاضر', 'Lecturer') : tr('المعيد', 'TA');
+    final shortParts = <String>[
+      if (it.room.isNotEmpty) iso('${tr('القاعة', 'Room')}: ${it.room}'),
+      iso(rangeText(it)),
+      if (it.person.isNotEmpty) iso(personText(it.person)),
+    ];
+    final bigParts = <String>[
+      if (it.room.isNotEmpty) iso('${tr('القاعة', 'Room')}: ${it.room}'),
+      iso('${tr('الموعد', 'Time')}: ${rangeText(it)}'),
+      if (it.person.isNotEmpty) iso('$who: ${personText(it.person)}'),
     ];
     final title = it.course;
-    final body = parts.join(' • ');
-    final big = parts.join('\n');
+    final body = shortParts.join('   |   ');
+    final big = bigParts.join('\n');
     final when = nextAlarm(it);
     Future<void> go(AndroidScheduleMode mode) => plugin.zonedSchedule(
           it.id,
@@ -714,13 +1168,41 @@ Future<void> _scheduleAllNow() async {
           '${it.course} • ${dayName(it.day)} ${fmtMin(startMinOf(it) - leadOf(it))}';
     }
   }
+  // منبّهات الاختبارات والتكليفات (منبّه قبل الموعد + تذكير مذاكرة اختياري)
+  final nowTz = tz.TZDateTime.now(tz.local);
+  for (final tk in List<Task>.from(AppSettings.tasks)) {
+    final at = tz.TZDateTime.from(tk.when, tz.local);
+    final label = taskLabel(tk.kind);
+    final lines = <String>[
+      iso('${tr('الموعد', 'Date')}: ${dateTimeText(tk.when)}'),
+      if (tk.note.isNotEmpty) iso('${tr('ملاحظة', 'Note')}: ${tk.note}'),
+    ];
+    final examAt = at.subtract(Duration(minutes: tk.alarmLead));
+    if (examAt.isAfter(nowTz)) {
+      ScheduleStatus.expected++;
+      final title = tk.course.isEmpty ? label : '$label: ${tk.course}';
+      await oneShot(100000 + tk.id * 2, title, lines.join('   |   '),
+          lines.join('\n'), label, examAt);
+    }
+    if (tk.studyLead > 0) {
+      final studyAt = at.subtract(Duration(minutes: tk.studyLead));
+      if (studyAt.isAfter(nowTz)) {
+        ScheduleStatus.expected++;
+        final head = tr('تذكير بالمذاكرة', 'Study reminder');
+        final title = tk.course.isEmpty ? head : '$head: ${tk.course}';
+        final sl = <String>[iso(label), ...lines];
+        await oneShot(100000 + tk.id * 2 + 1, title, sl.join('   |   '),
+            sl.join('\n'), tr('مذاكرة', 'Study'), studyAt);
+      }
+    }
+  }
   try {
     final pending = await plugin.pendingNotificationRequests();
     ScheduleStatus.count = pending.length;
   } catch (_) {
     ScheduleStatus.count = 0;
   }
-  if (ScheduleStatus.count >= list.length) ScheduleStatus.error = null;
+  if (ScheduleStatus.count >= ScheduleStatus.expected) ScheduleStatus.error = null;
   ScheduleStatus.next = soonestText;
 }
 
@@ -960,7 +1442,7 @@ class _GroupPickerPageState extends State<GroupPickerPage> {
           decoration: p.page,
           child: Column(
             children: [
-              pageHeader(context, tr('اختار جروبك', 'Choose your group')),
+              pageHeader(context, tr('اختر جروبك', 'Choose your group')),
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(12, 18, 12, 24),
@@ -982,7 +1464,7 @@ class _GroupPickerPageState extends State<GroupPickerPage> {
                     Padding(
                       padding: const EdgeInsets.all(12),
                       child: Text(
-                          tr('المنبه هيرن قبل كل محاضرة أو سكشن في جروبك. تقدر تغيّر الجروب في أي وقت.',
+                          tr('يرنّ المنبّه قبل كل محاضرة أو سكشن في جروبك، ويمكنك تغيير الجروب في أي وقت.',
                               'The alarm rings before every lecture or section of your group. You can change the group at any time.'),
                           style: TextStyle(color: p.faint)),
                     ),
@@ -1132,16 +1614,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       Icons.event_busy,
                       tr('إلغاء اليوم فقط', 'Cancel for today only'),
                       isToday
-                          ? tr('بتتلغي النهارده وترجع تلقائي بعد ما اليوم يخلص',
+                          ? tr('تُلغى محاضرة اليوم وتُستأنف تلقائيًا بعد انتهاء اليوم',
                               'Cancelled today, then it returns automatically after the day ends')
-                          : tr('بتتلغي في ميعادها الجاي (${dayName(it.day)}) وترجع بعدها تلقائي',
+                          : tr('تُلغى في موعدها القادم (${dayName(it.day)}) وتُستأنف تلقائيًا بعده',
                               'Cancelled on its next day (${dayName(it.day)}), then returns automatically'),
                       'day'),
                   _opt(
                       c,
                       Icons.delete_forever,
                       tr('إلغاء نهائي', 'Remove permanently'),
-                      tr('المحاضرة دي مش عندي، تتشال من جدولي (تقدر ترجعها من الإعدادات)',
+                      tr('هذه المحاضرة ليست ضمن جدولي، فتُحذف منه (يمكن استرجاعها من الإعدادات)',
                           "This isn't in my schedule, remove it (you can bring it back from Settings)"),
                       'forever',
                       danger: true),
@@ -1164,7 +1646,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         context: context,
         builder: (c) => AlertDialog(
           title: Text(tr('إلغاء نهائي', 'Remove permanently')),
-          content: Text(tr('تشيل "${it.course}" من جدولك؟',
+          content: Text(tr('هل تريد حذف "${it.course}" من جدولك؟',
               'Remove "${it.course}" from your schedule?')),
           actions: [
             TextButton(
@@ -1172,7 +1654,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 child: Text(tr('رجوع', 'Back'))),
             FilledButton(
                 onPressed: () => Navigator.pop(c, true),
-                child: Text(tr('أيوه، شيلها', 'Yes, remove'))),
+                child: Text(tr('نعم، احذفها', 'Yes, remove'))),
           ],
         ),
       );
@@ -1228,9 +1710,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: AlignmentDirectional.centerStart,
-                    child: const Text('Timetable AI',
-                        textDirection: TextDirection.ltr,
-                        style: TextStyle(
+                    child: Text(appTitle(),
+                        maxLines: 1,
+                        style: const TextStyle(
                           color: Colors.white,
                           fontSize: 34,
                           fontWeight: FontWeight.w900,
@@ -1252,7 +1734,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text('${tr('الجروب', 'Group')}: ${AppSettings.group}',
+                          Text(groupChipText(),
                               style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 16,
@@ -1342,6 +1824,141 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  Widget _act(IconData icon, String label, VoidCallback onTap) => TextButton(
+        onPressed: onTap,
+        style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10)),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 20),
+            const SizedBox(height: 2),
+            FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(label, style: const TextStyle(fontSize: 13))),
+          ],
+        ),
+      );
+
+  Future<void> _editTask(Task? t, {String? course}) async {
+    final r = await showModalBottomSheet<Task>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => TaskSheet(task: t, course: course),
+    );
+    if (r == null) return;
+    final list = AppSettings.tasks;
+    if (t == null) {
+      list.add(r.withId(AppSettings.nextTaskId++));
+    } else {
+      final i = list.indexWhere((e) => e.id == t.id);
+      if (i >= 0) list[i] = r.withId(t.id);
+    }
+    await AppSettings.saveTasks();
+    if (mounted) setState(() {});
+    scheduleAll();
+  }
+
+  Future<void> _deleteTask(Task t) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(tr('حذف الموعد', 'Delete the date')),
+        content: Text(tr('هل تريد حذف هذا الموعد؟ سيُحذف منبّهه أيضًا.',
+            'Delete this date? Its alarms will be removed too.')),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: Text(tr('رجوع', 'Back'))),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: Text(tr('حذف', 'Delete'))),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    AppSettings.tasks.removeWhere((e) => e.id == t.id);
+    await AppSettings.saveTasks();
+    if (mounted) setState(() {});
+    scheduleAll();
+  }
+
+  Widget _taskCard(BuildContext context, Task t) {
+    final p = Pal.of(context);
+    final past = t.when.isBefore(DateTime.now());
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
+      decoration: p.cardDeco(),
+      child: Column(
+        children: [
+          Opacity(
+            opacity: past ? 0.5 : 1,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(
+                    color: p.dark
+                        ? const Color(0xFF4A3A1A)
+                        : const Color(0xFFFFEBC8),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Icon(taskIcon(t.kind), size: 30, color: p.accent),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(taskLabel(t.kind),
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 17,
+                              color: p.text)),
+                      if (t.course.isNotEmpty)
+                        _info(p, Icons.book, t.course),
+                      _info(p, Icons.event, dateTimeText(t.when)),
+                      if (t.note.isNotEmpty) _info(p, Icons.notes, t.note),
+                      _info(p, Icons.alarm,
+                          '${tr('المنبّه', 'Alarm')}: ${beforeText(t.alarmLead)}',
+                          color: p.faint),
+                      if (t.studyLead > 0)
+                        _info(p, Icons.menu_book,
+                            '${tr('تذكير المذاكرة', 'Study reminder')}: ${beforeText(t.studyLead)}',
+                            color: p.faint),
+                      if (past)
+                        _info(p, Icons.check_circle,
+                            tr('انتهى الموعد', 'Finished'),
+                            color: p.faint),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          Divider(height: 1, color: p.line),
+          Row(
+            children: [
+              Expanded(
+                  child: _act(Icons.edit, tr('تعديل', 'Edit'),
+                      () => _editTask(t))),
+              Container(width: 1, height: 36, color: p.line),
+              Expanded(
+                  child: _act(Icons.delete_outline, tr('حذف', 'Delete'),
+                      () => _deleteTask(t))),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _card(BuildContext context, Item it) {
     final p = Pal.of(context);
     final cancelled = isCancelled(it);
@@ -1385,7 +2002,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         _info(p, Icons.location_on,
                             '${tr('القاعة', 'Room')}: ${it.room}'),
                       _info(p, Icons.schedule,
-                          '${fmt(it.sh, it.sm)}  -  ${fmt(it.eh, it.em)}'),
+                          rangeText(it)),
                       _info(p, Icons.person, who),
                       _info(p, Icons.alarm,
                           '${tr('المنبه', 'Alarm')}: ${fmtMin(alarmMin)}',
@@ -1406,9 +2023,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   Expanded(
                     child: Text(
                         isToday
-                            ? tr('ملغاة اليوم، وترجع تلقائي بعده',
+                            ? tr('قمت بإلغاء محاضرة اليوم وتُستأنف تلقائيًا في موعدها القادم.',
                                 'Cancelled today, returns automatically after')
-                            : tr('ملغاة مرة واحدة (${dayName(it.day)} الجاي)',
+                            : tr('قمت بإلغاء محاضرة يوم ${dayName(it.day)} القادم وتُستأنف تلقائيًا بعده.',
                                 'Cancelled once (next ${dayName(it.day)})'),
                         style: TextStyle(
                             fontSize: 13.5,
@@ -1423,26 +2040,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           Row(
             children: [
               Expanded(
-                child: TextButton.icon(
-                  onPressed: () => _edit(it),
-                  icon: const Icon(Icons.edit, size: 18),
-                  label: Text(tr('تعديل', 'Edit')),
-                ),
-              ),
-              Container(width: 1, height: 22, color: p.line),
+                  child: _act(Icons.edit, tr('تعديل', 'Edit'), () => _edit(it))),
+              Container(width: 1, height: 36, color: p.line),
               Expanded(
                 child: cancelled
-                    ? TextButton.icon(
-                        onPressed: () => _restore(it),
-                        icon: const Icon(Icons.restore, size: 18),
-                        label: Text(tr('استرجاع', 'Restore')),
-                      )
-                    : TextButton.icon(
-                        onPressed: () => _cancel(it),
-                        icon: const Icon(Icons.event_busy, size: 18),
-                        label: Text(tr('إلغاء', 'Cancel')),
-                      ),
+                    ? _act(Icons.restore, tr('استرجاع', 'Restore'),
+                        () => _restore(it))
+                    : _act(Icons.event_busy, tr('إلغاء', 'Cancel'),
+                        () => _cancel(it)),
               ),
+              Container(width: 1, height: 36, color: p.line),
+              Expanded(
+                  child: _act(Icons.add_alarm, tr('إضافة موعد', 'Add date'),
+                      () => _editTask(null, course: it.course))),
             ],
           ),
         ],
@@ -1456,6 +2066,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final p = Pal.of(context);
       final children = <Widget>[];
       final list = items;
+      final nowT = DateTime.now();
+      final upcoming = AppSettings.tasks
+          .where((t) => t.when.isAfter(nowT.subtract(const Duration(days: 1))))
+          .toList()
+        ..sort((a, b) => a.ms.compareTo(b.ms));
+      if (upcoming.isNotEmpty) {
+        children.add(_dayBar(
+            tr('الاختبارات والمواعيد القادمة', 'Upcoming exams and deadlines')));
+        for (final t in upcoming) {
+          children.add(_taskCard(context, t));
+        }
+      }
       for (final d in dayOrder) {
         final dayItems = list.where((e) => e.day == d).toList()
           ..sort((a, b) => startMinOf(a).compareTo(startMinOf(b)));
@@ -1469,16 +2091,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         children.add(Padding(
           padding: const EdgeInsets.all(30),
           child: Center(
-              child: Text(tr('مفيش محاضرات في الجدول', 'No lectures in the schedule'),
+              child: Text(tr('لا توجد محاضرات في الجدول', 'No lectures in the schedule'),
                   style: TextStyle(color: p.faint, fontSize: 16))),
         ));
       }
       children.add(Padding(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-        child: FilledButton.icon(
-          onPressed: () => _edit(null),
-          icon: const Icon(Icons.add),
-          label: Text(tr('إضافة محاضرة', 'Add a lecture')),
+        child: Column(
+          children: [
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () => _edit(null),
+                icon: const Icon(Icons.add),
+                label: Text(tr('إضافة محاضرة', 'Add a lecture')),
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () => _editTask(null),
+                icon: const Icon(Icons.add_alarm),
+                label: Text(tr('إضافة اختبار أو تكليف', 'Add an exam or assignment')),
+              ),
+            ),
+          ],
         ),
       ));
       children.add(const SizedBox(height: 24));
@@ -1550,7 +2188,7 @@ class _EditSheetState extends State<EditSheet> {
       initialTime: TimeOfDay(hour: initial ~/ 60, minute: initial % 60),
       helpText: help,
       cancelText: tr('إلغاء', 'Cancel'),
-      confirmText: tr('تمام', 'OK'),
+      confirmText: tr('موافق', 'OK'),
       builder: (c, child) => MediaQuery(
         data: MediaQuery.of(c)
             .copyWith(alwaysUse24HourFormat: AppSettings.use24),
@@ -1588,7 +2226,7 @@ class _EditSheetState extends State<EditSheet> {
     final lo = startMin - kMaxLead < 0 ? 0 : startMin - kMaxLead;
     if (m > startMin || m < lo) {
       setState(() => error = tr(
-          'وقت المنبه لازم يكون في نص الساعة اللي قبل المحاضرة: من ${fmtMin(lo)} لحد ${fmtMin(startMin)}',
+          'يجب أن يكون وقت المنبّه خلال النصف ساعة التي تسبق المحاضرة: من ${fmtMin(lo)} إلى ${fmtMin(startMin)}',
           'The alarm must be within the half hour before the lecture: from ${fmtMin(lo)} to ${fmtMin(startMin)}'));
       return;
     }
@@ -1601,11 +2239,11 @@ class _EditSheetState extends State<EditSheet> {
   void _save() {
     final name = course.text.trim();
     if (name.isEmpty) {
-      setState(() => error = tr('اكتب اسم المادة', 'Enter the course name'));
+      setState(() => error = tr('يرجى كتابة اسم المادة', 'Enter the course name'));
       return;
     }
     if (endMin <= startMin) {
-      setState(() => error = tr('نهاية المحاضرة لازم تكون بعد بدايتها',
+      setState(() => error = tr('يجب أن يكون وقت النهاية بعد وقت البداية',
           'The end time must be after the start time'));
       return;
     }
@@ -1629,6 +2267,10 @@ class _EditSheetState extends State<EditSheet> {
             borderRadius: BorderRadius.circular(16),
             borderSide: BorderSide.none),
       );
+
+  Widget _field(Pal p, String label, IconData icon,
+          TextEditingController c, String hint) =>
+      fieldBox(p, label, icon, c, hint);
 
   Widget _label(Pal p, String t) => Padding(
         padding: const EdgeInsets.only(top: 14, bottom: 6),
@@ -1698,19 +2340,14 @@ class _EditSheetState extends State<EditSheet> {
                 style: TextStyle(
                     fontSize: 21, fontWeight: FontWeight.bold, color: p.text)),
             const SizedBox(height: 14),
-            TextField(
-                controller: course,
-                decoration: _dec(p, tr('اسم المادة', 'Course name'), Icons.book)),
+            _field(p, tr('اسم المادة', 'Course name'), Icons.book, course,
+                tr('مثال: Pure Math', 'e.g. Pure Math')),
             const SizedBox(height: 10),
-            TextField(
-                controller: person,
-                decoration: _dec(p, tr('اسم الدكتور / المعيد', 'Doctor / TA name'),
-                    Icons.person)),
+            _field(p, tr('اسم الدكتور / المعيد', 'Doctor / TA name'),
+                Icons.person, person, tr('مثال: د. أحمد', 'e.g. Dr. Ahmed')),
             const SizedBox(height: 10),
-            TextField(
-                controller: room,
-                decoration:
-                    _dec(p, tr('رقم القاعة', 'Room number'), Icons.location_on)),
+            _field(p, tr('رقم القاعة', 'Room number'), Icons.location_on, room,
+                tr('مثال: AI101', 'e.g. AI101')),
             _label(p, tr('النوع', 'Type')),
             SizedBox(
               width: double.infinity,
@@ -1760,13 +2397,13 @@ class _EditSheetState extends State<EditSheet> {
                 alignment: AlignmentDirectional.centerStart,
                 child: TextButton(
                   onPressed: () => setState(() => lead = null),
-                  child: Text(tr('رجّع وقت المنبه الافتراضي', 'Use the default alarm time')),
+                  child: Text(tr('استعادة وقت المنبّه الافتراضي', 'Use the default alarm time')),
                 ),
               ),
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
-                  tr('المنبه شغال دايمًا ومينفعش يتلغي. تقدر تضبطه في نص الساعة اللي قبل المحاضرة بالكتير.',
+                  tr('المنبّه يعمل دائمًا ولا يمكن إلغاؤه، ويمكنك ضبطه خلال النصف ساعة التي تسبق المحاضرة كحدٍّ أقصى.',
                       "The alarm is always on and can't be turned off. You can set it anywhere in the half hour before the lecture."),
                   style: TextStyle(fontSize: 13, color: p.faint)),
             ),
@@ -1807,7 +2444,8 @@ class SoundPickerPage extends StatefulWidget {
   State<SoundPickerPage> createState() => _SoundPickerPageState();
 }
 
-class _SoundPickerPageState extends State<SoundPickerPage> {
+class _SoundPickerPageState extends State<SoundPickerPage>
+    with WidgetsBindingObserver {
   static const MethodChannel _ch = MethodChannel('bua/sound');
   List<Map<String, String>> music = [];
   bool loading = true;
@@ -1819,21 +2457,32 @@ class _SoundPickerPageState extends State<SoundPickerPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _ch.invokeMethod('stopPreview').catchError((_) {});
     super.dispose();
+  }
+
+  // لما ترجع من إعدادات الموبايل بعد ما تسمح بالصلاحية، القائمة بتتحدث
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        (!musicAllowed || music.isEmpty)) {
+      _load(silent: true);
+    }
   }
 
   List<Map<String, String>> _conv(dynamic l) => ((l as List?) ?? const [])
       .map((e) => Map<String, String>.from(e as Map))
       .toList();
 
-  Future<void> _load() async {
-    setState(() => loading = true);
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) setState(() => loading = true);
     try {
       final r = await _ch.invokeMethod<Map>('listSounds');
       if (!mounted) return;
@@ -1843,7 +2492,11 @@ class _SoundPickerPageState extends State<SoundPickerPage> {
         loading = false;
       });
     } catch (_) {
-      if (mounted) setState(() => loading = false);
+      if (!mounted) return;
+      setState(() {
+        loading = false;
+        if (!silent) musicAllowed = false;
+      });
     }
   }
 
@@ -1889,15 +2542,6 @@ class _SoundPickerPageState extends State<SoundPickerPage> {
       if (r == null) return;
       await _select(r['uri'] as String?,
           (r['title'] as String?) ?? tr('نغمة النظام', 'System tone'));
-    } catch (_) {}
-  }
-
-  Future<void> _pickFile() async {
-    try {
-      final r = await _ch.invokeMethod<Map>('pickFile');
-      if (r == null) return;
-      await _select(r['uri'] as String?,
-          (r['title'] as String?) ?? tr('صوت مخصص', 'Custom sound'));
     } catch (_) {}
   }
 
@@ -1994,7 +2638,7 @@ class _SoundPickerPageState extends State<SoundPickerPage> {
       final m = music.where(_match).toList();
       if (m.isNotEmpty) {
         rows.add(_label(p,
-            tr('الموسيقى والنغمات اللي على الموبايل', 'Music and tones on your phone')));
+            tr('الموسيقى والنغمات الموجودة على الجهاز', 'Music and tones on your phone')));
         for (final e in m) {
           final uri = e['uri'];
           final sel = AppSettings.soundUri == uri;
@@ -2019,7 +2663,7 @@ class _SoundPickerPageState extends State<SoundPickerPage> {
               ]));
         }
       }
-      if (!musicAllowed) {
+      if (!loading && query.isEmpty && (!musicAllowed || music.isEmpty)) {
         rows.add(_label(p, tr('الموسيقى والنغمات', 'Music and tones')));
         rows.add(Container(
           margin: const EdgeInsets.symmetric(horizontal: 16),
@@ -2029,24 +2673,31 @@ class _SoundPickerPageState extends State<SoundPickerPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                  tr('عشان تظهر الموسيقى والنغمات اللي على الموبايل لازم تسمح للتطبيق يوصل للصوتيات. لو الطلب مش بيظهر، افتح إعدادات التطبيق من الموبايل واسمح بالوصول للموسيقى والصوتيات.',
-                      "To list the music and tones on your phone, allow the app to access audio. If the request doesn't appear, open the app's settings on your phone and allow access to music and audio."),
-                  style: TextStyle(color: p.sub)),
-              const SizedBox(height: 8),
-              FilledButton(
-                  onPressed: _load,
-                  child: Text(tr('السماح بالأغاني', 'Allow music access'))),
+                  musicAllowed
+                      ? tr('لم يُعثر على ملفات صوتية على الجهاز. تأكد من منح التطبيق إذن «الموسيقى والصوتيات» من إعداداته.',
+                          'No audio files were found. Make sure the "Music and audio" permission is allowed in the app settings.')
+                      : tr('لعرض الملفات الصوتية الموجودة على جهازك، يلزم السماح للتطبيق بالوصول إلى الموسيقى والصوتيات. إن لم يظهر طلب الإذن، افتح إعدادات التطبيق واسمح بالوصول.',
+                      'To list the audio files on your device, the app needs permission to access music and audio. If no permission prompt appears, open the app settings and allow access.'),
+                  style: TextStyle(color: p.sub, height: 1.4)),
+              const SizedBox(height: 12),
+              Row(children: [
+                Expanded(
+                  child: FilledButton(
+                      onPressed: _load,
+                      child: Text(tr('السماح بالوصول', 'Allow access'))),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton(
+                      onPressed: () {
+                        sysCh.invokeMethod('openSettings').catchError((_) {});
+                      },
+                      child: Text(tr('إعدادات التطبيق', 'App settings'))),
+                ),
+              ]),
             ],
           ),
         ));
-      }
-      if (query.isEmpty && !loading) {
-        rows.add(_label(p, tr('مش لاقي أغنيتك؟', "Can't find your song?")));
-        rows.add(_tile(context,
-            sel: false,
-            icon: Icons.folder_open,
-            title: tr('دوّر في الملفات', 'Browse files'),
-            onTap: _pickFile));
       }
       rows.add(const SizedBox(height: 20));
 
@@ -2120,13 +2771,13 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _statusTile() {
     final ok = !_checking && ScheduleStatus.count >= ScheduleStatus.expected;
     final title = _checking
-        ? tr('جاري ضبط المنبهات...', 'Setting alarms...')
+        ? tr('جارٍ ضبط المنبّهات...', 'Setting alarms...')
         : ScheduleStatus.expected == 0
-            ? tr('مفيش محاضرات في الجدول', 'No lectures in the schedule')
+            ? tr('لا توجد محاضرات في الجدول', 'No lectures in the schedule')
             : ok
-                ? tr('المنبهات شغالة (${ScheduleStatus.count} منبه)',
+                ? tr('المنبّهات تعمل (${ScheduleStatus.count})',
                     'Alarms are on (${ScheduleStatus.count})')
-                : tr('المنبهات مش متضبطة كلها (${ScheduleStatus.count} من ${ScheduleStatus.expected})',
+                : tr('لم تُضبط جميع المنبّهات (${ScheduleStatus.count} من ${ScheduleStatus.expected})',
                     'Not all alarms are set (${ScheduleStatus.count} of ${ScheduleStatus.expected})');
     final lines = <String>[
       if (ok && ScheduleStatus.next != null)
@@ -2197,12 +2848,57 @@ class _SettingsPageState extends State<SettingsPage> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _openImport() async {
+    await Navigator.push(context,
+        MaterialPageRoute(builder: (_) => const ImportSchedulePage()));
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _editTitle() async {
+    final c = TextEditingController(text: AppSettings.title ?? '');
+    final r = await showDialog<String>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: Text(
+            tr('اسم الكلية / عنوان الشاشة', 'College name / screen title')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: c,
+              maxLength: 30,
+              autofocus: true,
+              decoration: const InputDecoration(hintText: 'Timetable AI'),
+            ),
+            const SizedBox(height: 6),
+            Text(tr('اتركه فارغًا للعودة إلى الاسم الافتراضي.',
+                'Leave it empty to return to the default name.')),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(d),
+              child: Text(tr('رجوع', 'Back'))),
+          FilledButton(
+              onPressed: () => Navigator.pop(d, c.text.trim()),
+              child: Text(tr('حفظ', 'Save'))),
+        ],
+      ),
+    );
+    if (r == null) return;
+    AppSettings.title = r.isEmpty ? null : r;
+    await AppSettings.save();
+    AppSettings.notify();
+    if (mounted) setState(() {});
+  }
+
   Future<void> _resetSchedule() async {
     final yes = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: Text(tr('استرجاع الجدول الأصلي', 'Restore original schedule')),
-        content: Text(tr('ترجّع الجدول الأصلي لجروبك؟ تعديلاتك هتتمسح.',
+        content: Text(tr('هل تريد استرجاع الجدول الأصلي لجروبك؟ ستُحذف تعديلاتك.',
             'Restore the original schedule for your group? Your edits will be erased.')),
         actions: [
           TextButton(
@@ -2256,9 +2952,27 @@ class _SettingsPageState extends State<SettingsPage> {
                     _box(ListTile(
                       leading: Icon(Icons.groups, color: p.accent),
                       title: Text(tr('الجروب', 'Group')),
-                      subtitle: Text(AppSettings.group ?? '-'),
+                      subtitle: Text(groupLabel()),
                       trailing: Icon(chevron()),
                       onTap: _changeGroup,
+                    )),
+                    _box(ListTile(
+                      leading: Icon(Icons.school, color: p.accent),
+                      title: Text(tr('اسم الكلية / عنوان الشاشة',
+                          'College name / screen title')),
+                      subtitle: Text(appTitle()),
+                      trailing: Icon(Icons.edit, size: 20, color: p.accent),
+                      onTap: _editTitle,
+                    )),
+                    _box(ListTile(
+                      leading: Icon(Icons.swap_horiz, color: p.accent),
+                      title: Text(tr('استبدال الجدول بالكامل',
+                          'Replace the whole schedule')),
+                      subtitle: Text(tr(
+                          'أضف جدولًا جديدًا فيُضبط التطبيق والمنبّهات عليه تلقائيًا',
+                          'Add a new schedule and the app and alarms adapt to it')),
+                      trailing: Icon(chevron()),
+                      onTap: _openImport,
                     )),
                     _box(Padding(
                       padding: const EdgeInsets.all(16),
@@ -2294,7 +3008,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               segments: [
                                 ButtonSegment(
                                     value: 0,
-                                    label: Text(tr('حسب الموبايل', 'System'),
+                                    label: Text(tr('حسب الجهاز', 'System'),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis)),
                                 ButtonSegment(
@@ -2328,7 +3042,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               tr('وقت المنبه الافتراضي', 'Default alarm time')),
                           const SizedBox(height: 4),
                           Text(
-                              tr('المنبه هيرن قبل كل محاضرة بالمدة دي (حد أقصى نص ساعة)، إلا لو ضبطت لمحاضرة وقت خاص. مينفعش يتلغي.',
+                              tr('يرنّ المنبّه قبل كل محاضرة بهذه المدة (بحدٍّ أقصى نصف ساعة)، ما لم تضبط وقتًا خاصًا لمحاضرة معيّنة. ولا يمكن إلغاؤه.',
                                   "The alarm rings this long before every lecture (half an hour at most), unless you set a custom time for one. It can't be turned off."),
                               style: TextStyle(fontSize: 13, color: p.faint)),
                           const SizedBox(height: 10),
@@ -2360,9 +3074,9 @@ class _SettingsPageState extends State<SettingsPage> {
                       title: Text(tr('السماح بالعمل في الخلفية',
                           'Allow background activity')),
                       subtitle: Text(_batteryOk
-                          ? tr('تمام، الموبايل مش هيوقف المنبه',
+                          ? tr('ممتاز، لن يوقف الجهاز المنبّه',
                               "All good, the phone won't stop the alarm")
-                          : tr('مهم: اضغط واسمح عشان المنبه يشتغل والتطبيق مقفول',
+                          : tr('مهم: اضغط واسمح ليعمل المنبّه حتى والتطبيق مغلق',
                               'Important: tap and allow so the alarm works while the app is closed')),
                       trailing: _batteryOk ? null : Icon(chevron()),
                       onTap: _batteryOk
@@ -2401,12 +3115,13 @@ class _SettingsPageState extends State<SettingsPage> {
                         ],
                       ),
                     )),
-                    _box(ListTile(
+                    if (!isCustom)
+                      _box(ListTile(
                       leading: Icon(Icons.restore, color: p.accent),
                       title: Text(
                           tr('استرجاع الجدول الأصلي', 'Restore original schedule')),
                       subtitle: Text(tr(
-                          'بيمسح تعديلاتك وبيرجّع المحاضرات اللي شيلتها',
+                          'يحذف تعديلاتك ويعيد المحاضرات التي أزلتها',
                           'Erases your edits and brings back removed lectures')),
                       onTap: _resetSchedule,
                     )),
@@ -2417,11 +3132,16 @@ class _SettingsPageState extends State<SettingsPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           _boxTitle(Icons.info_outline,
-                              tr('عن التطبيق', 'About the app')),
+                              tr('تفاصيل التطبيق', 'App details')),
                           const SizedBox(height: 10),
+                          const Text('Timetable AI',
+                              textDirection: TextDirection.ltr,
+                              style: TextStyle(
+                                  fontSize: 18, fontWeight: FontWeight.w800)),
+                          const SizedBox(height: 6),
                           Text(
-                              tr('Timetable AI: جدول محاضرات BUA بيفكّرك بمنبه قبل كل محاضرة وسكشن، وتقدر تعدّل الجدول على كيفك.',
-                                  'Timetable AI: your BUA lecture schedule with an alarm before every lecture and section, fully editable.'),
+                              tr('جدول محاضرات يذكّرك بمنبّه قبل كل محاضرة وسكشن، ويمكنك تعديل الجدول كما تشاء.',
+                                  'Your lecture schedule with an alarm before every lecture and section, fully editable.'),
                               style: TextStyle(color: p.sub, height: 1.4)),
                           const SizedBox(height: 12),
                           Divider(height: 1, color: p.line),
@@ -2439,9 +3159,9 @@ class _SettingsPageState extends State<SettingsPage> {
                           const SizedBox(height: 6),
                           Wrap(
                             children: [
-                              Text('${tr('تصميم', 'Designed by')}: ',
+                              Text('${tr('المصمّم', 'Designed by')}: ',
                                   style: TextStyle(color: p.faint)),
-                              const Text(kDesigner,
+                              Text(kDesigner,
                                   textDirection: TextDirection.ltr,
                                   style:
                                       TextStyle(fontWeight: FontWeight.bold)),
@@ -2450,6 +3170,502 @@ class _SettingsPageState extends State<SettingsPage> {
                         ],
                       ),
                     )),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        bottomNavigationBar: bottomBar(context),
+      );
+    });
+  }
+}
+
+// ---------------- إضافة / تعديل موعد (اختبار أو تكليف) ----------------
+class TaskSheet extends StatefulWidget {
+  final Task? task;
+  final String? course;
+  const TaskSheet({super.key, this.task, this.course});
+  @override
+  State<TaskSheet> createState() => _TaskSheetState();
+}
+
+class _TaskSheetState extends State<TaskSheet> {
+  late final TextEditingController course;
+  late final TextEditingController note;
+  late String kind;
+  late DateTime date;
+  late int timeMin;
+  late int alarmLead;
+  late int studyLead;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    final t = widget.task;
+    course = TextEditingController(text: t?.course ?? widget.course ?? '');
+    note = TextEditingController(text: t?.note ?? '');
+    kind = t?.kind ?? 'quiz';
+    final base = t?.when ?? DateTime.now().add(const Duration(days: 1));
+    date = DateTime(base.year, base.month, base.day);
+    timeMin = t != null ? base.hour * 60 + base.minute : 9 * 60;
+    alarmLead = t?.alarmLead ?? 60;
+    studyLead = t?.studyLead ?? 1440;
+    if (studyLead != 0 && studyLead <= alarmLead) studyLead = 0;
+  }
+
+  @override
+  void dispose() {
+    course.dispose();
+    note.dispose();
+    super.dispose();
+  }
+
+  DateTime get when =>
+      DateTime(date.year, date.month, date.day, timeMin ~/ 60, timeMin % 60);
+
+  Future<void> _pickDate() async {
+    final r = await showDatePicker(
+      context: context,
+      initialDate: date,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now().add(const Duration(days: 730)),
+      helpText: tr('تاريخ الموعد', 'Date'),
+      cancelText: tr('إلغاء', 'Cancel'),
+      confirmText: tr('موافق', 'OK'),
+    );
+    if (r == null) return;
+    setState(() {
+      date = DateTime(r.year, r.month, r.day);
+      error = null;
+    });
+  }
+
+  Future<void> _pickTime() async {
+    final m = await pickClock(context, timeMin, tr('وقت الموعد', 'Time'));
+    if (m == null) return;
+    setState(() {
+      timeMin = m;
+      error = null;
+    });
+  }
+
+  void _save() {
+    final name = course.text.trim();
+    if (name.isEmpty) {
+      setState(() => error = tr('يرجى كتابة اسم المادة', 'Enter the course name'));
+      return;
+    }
+    final w = when;
+    final now = DateTime.now();
+    if (!w.isAfter(now)) {
+      setState(() => error = tr('يجب أن يكون الموعد في المستقبل',
+          'The date must be in the future'));
+      return;
+    }
+    if (!w.subtract(Duration(minutes: alarmLead)).isAfter(now)) {
+      setState(() => error = tr(
+          'وقت المنبّه قد فات، اختر مدة أقصر أو موعدًا لاحقًا',
+          'The alarm time has already passed. Choose a shorter lead or a later date.'));
+      return;
+    }
+    final old = widget.task;
+    Navigator.pop(
+      context,
+      Task(
+        id: old?.id ?? 0,
+        kind: kind,
+        course: name,
+        ms: w.millisecondsSinceEpoch,
+        note: note.text.trim(),
+        alarmLead: alarmLead,
+        studyLead: studyLead,
+      ),
+    );
+  }
+
+  Widget _label(Pal p, String t) => Padding(
+        padding: const EdgeInsets.only(top: 14, bottom: 6),
+        child: Text(t,
+            style: TextStyle(
+                fontSize: 15, fontWeight: FontWeight.bold, color: p.accent)),
+      );
+
+  Widget _tile(Pal p, IconData icon, String label, String value,
+      VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        decoration: p.cardDeco(r: 16),
+        child: Row(
+          children: [
+            Icon(icon, color: p.accent, size: 22),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, style: TextStyle(fontSize: 12.5, color: p.faint)),
+                  Text(value,
+                      style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.bold,
+                          color: p.text)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Pal.of(context);
+    final bottom = MediaQuery.of(context).viewInsets.bottom;
+    final courses = <String>{for (final e in items) e.course}.toList();
+    final studyOptions = taskStudyPresets.where((m) => m > alarmLead).toList();
+    return Container(
+      decoration: BoxDecoration(
+        color: p.bg2,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      padding: EdgeInsets.fromLTRB(18, 12, 18, 14 + bottom),
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Center(
+              child: Container(
+                  width: 44,
+                  height: 4,
+                  decoration: BoxDecoration(
+                      color: p.line, borderRadius: BorderRadius.circular(4))),
+            ),
+            const SizedBox(height: 14),
+            Text(
+                widget.task == null
+                    ? tr('إضافة موعد', 'Add a date')
+                    : tr('تعديل الموعد', 'Edit the date'),
+                style: TextStyle(
+                    fontSize: 21, fontWeight: FontWeight.bold, color: p.text)),
+            _label(p, tr('النوع', 'Type')),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final k in taskKinds)
+                  ChoiceChip(
+                    avatar: Icon(taskIcon(k),
+                        size: 18,
+                        color: kind == k ? Colors.white : p.accent),
+                    label: Text(taskLabel(k)),
+                    selected: kind == k,
+                    showCheckmark: false,
+                    onSelected: (_) => setState(() => kind = k),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            fieldBox(p, tr('اسم المادة', 'Course name'), Icons.book, course,
+                tr('مثال: Pure Math', 'e.g. Pure Math')),
+            if (courses.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 0,
+                children: [
+                  for (final c in courses)
+                    ActionChip(
+                      label: Text(c, textDirection: TextDirection.ltr),
+                      onPressed: () => setState(() => course.text = c),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                    child: _tile(p, Icons.event, tr('التاريخ', 'Date'),
+                        dateText(date), _pickDate)),
+                const SizedBox(width: 10),
+                Expanded(
+                    child: _tile(p, Icons.schedule, tr('الوقت', 'Time'),
+                        fmtMin(timeMin), _pickTime)),
+              ],
+            ),
+            const SizedBox(height: 14),
+            fieldBox(p, tr('ملاحظة (اختياري)', 'Note (optional)'), Icons.notes,
+                note, tr('مثال: الفصل الثالث والرابع', 'e.g. Chapters 3 and 4'),
+                maxLines: 3),
+            _label(p, tr('المنبّه والإشعار قبل الموعد', 'Alarm and notification')),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final m in taskAlarmPresets)
+                  ChoiceChip(
+                    label: Text(beforeText(m)),
+                    selected: alarmLead == m,
+                    showCheckmark: false,
+                    onSelected: (_) => setState(() {
+                      alarmLead = m;
+                      if (studyLead != 0 && studyLead <= m) studyLead = 0;
+                      error = null;
+                    }),
+                  ),
+              ],
+            ),
+            _label(p, tr('تذكير بالمذاكرة (منبّه ثانٍ أبكر)',
+                'Study reminder (an earlier second alarm)')),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                ChoiceChip(
+                  label: Text(tr('بدون', 'None')),
+                  selected: studyLead == 0,
+                  showCheckmark: false,
+                  onSelected: (_) => setState(() => studyLead = 0),
+                ),
+                for (final m in studyOptions)
+                  ChoiceChip(
+                    label: Text(beforeText(m)),
+                    selected: studyLead == m,
+                    showCheckmark: false,
+                    onSelected: (_) => setState(() => studyLead = m),
+                  ),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                  tr('يرنّ المنبّه ويظهر الإشعار قبل الموعد بالمدة المختارة، ولا يمكن إلغاؤه. وإن اخترت تذكيرًا بالمذاكرة فسيصلك منبّه آخر في وقت أبكر.',
+                      'The alarm and notification fire before the date by the chosen time and cannot be turned off. If you choose a study reminder, a second earlier alarm will ring.'),
+                  style: TextStyle(fontSize: 13, color: p.faint, height: 1.4)),
+            ),
+            if (error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Text(error!,
+                    style: TextStyle(
+                        color: Colors.red.shade400,
+                        fontWeight: FontWeight.bold)),
+              ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: Text(tr('إلغاء', 'Cancel'))),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                      onPressed: _save, child: Text(tr('حفظ', 'Save'))),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------- استبدال الجدول بالكامل ----------------
+class ImportSchedulePage extends StatefulWidget {
+  const ImportSchedulePage({super.key});
+  @override
+  State<ImportSchedulePage> createState() => _ImportSchedulePageState();
+}
+
+class _ImportSchedulePageState extends State<ImportSchedulePage> {
+  final TextEditingController ctrl = TextEditingController();
+  String? msg;
+
+  @override
+  void dispose() {
+    ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _paste() async {
+    final d = await Clipboard.getData('text/plain');
+    final t = d?.text;
+    if (t == null || t.trim().isEmpty) {
+      setState(() => msg = tr('الحافظة فارغة', 'The clipboard is empty'));
+      return;
+    }
+    setState(() {
+      ctrl.text = t;
+      msg = null;
+    });
+  }
+
+  Future<void> _pickFile() async {
+    try {
+      final r = await sysCh.invokeMethod<Map>('pickSchedule');
+      if (r == null) return;
+      setState(() => msg = null);
+      await _apply(empty: false, text: (r['text'] as String?) ?? '');
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => msg = tr(
+          'تعذّرت قراءة الملف. استخدم ملف Excel بصيغة xlsx أو ملف CSV أو ملفًا نصيًا.',
+          'Could not read the file. Use an xlsx, CSV or plain text file.'));
+    }
+  }
+
+  Future<void> _apply({required bool empty, String? text}) async {
+    var its = <Item>[];
+    var errs = <String>[];
+    if (!empty) {
+      final r = parseSchedule(text ?? ctrl.text);
+      its = r.items;
+      errs = r.errors;
+      if (its.isEmpty) {
+        setState(() => msg = tr(
+                'لم يُتعرَّف على أي موعد. تأكد من وجود الأعمدة: اليوم، البداية، النهاية، المادة (والدكتور والقاعة والنوع اختياريًا).',
+                'No entries were recognised. Make sure the columns exist: day, start, end, course (doctor, room and type are optional).') +
+            (errs.isEmpty ? '' : '\n' + errs.take(4).join('\n')));
+        return;
+      }
+    }
+    final head = empty
+        ? tr('سيتم البدء بجدول فارغ.', 'A blank schedule will be created.')
+        : tr('تم التعرّف على ${its.length} موعد.',
+            '${its.length} entries recognised.');
+    var body = head;
+    if (errs.isNotEmpty) {
+      body += '\n\n' +
+          tr('تعذّر فهم ${errs.length} سطر:', '${errs.length} lines were skipped:') +
+          '\n' +
+          errs.take(5).join('\n');
+    }
+    body += '\n\n' +
+        tr('سيُحذف جدولك الحالي ويُستبدل بهذا الجدول، وتُضبط المنبّهات تلقائيًا. هل تريد المتابعة؟',
+            'Your current schedule will be replaced and the alarms will be set automatically. Continue?');
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(tr('استبدال الجدول بالكامل', 'Replace the whole schedule')),
+        content: SingleChildScrollView(child: Text(body)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: Text(tr('رجوع', 'Back'))),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: Text(tr('استبدال', 'Replace'))),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    AppSettings.group = kCustomGroup;
+    AppSettings.sched = its;
+    var mx = 999;
+    for (final e in its) {
+      if (e.id > mx) mx = e.id;
+    }
+    AppSettings.nextId = mx + 1;
+    await AppSettings.save();
+    await AppSettings.saveSchedule();
+    scheduleAll();
+    AppSettings.notify();
+    if (mounted) Navigator.pop(context, true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return live((context) {
+      final p = Pal.of(context);
+      return Scaffold(
+        body: Container(
+          decoration: p.page,
+          child: Column(
+            children: [
+              pageHeader(context,
+                  tr('استبدال الجدول بالكامل', 'Replace the whole schedule')),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: p.cardDeco(r: 18),
+                      child: Text(
+                          tr('اختر ملف الجدول الجديد (Excel بصيغة xlsx أو CSV أو نص)، فيقرأ التطبيق بياناته ويبني الجدول ويضبط المنبّهات تلقائيًا. يلزم أن يحتوي الملف على أعمدة: اليوم، البداية، النهاية، المادة، الدكتور، القاعة، النوع.',
+                              'Choose the new schedule file (Excel xlsx, CSV or text). The app reads it, builds the schedule and sets the alarms automatically. The file needs these columns: day, start, end, course, doctor, room, type.'),
+                          style: TextStyle(color: p.sub, height: 1.5)),
+                    ),
+                    const SizedBox(height: 14),
+                    FilledButton.icon(
+                      onPressed: _pickFile,
+                      icon: const Icon(Icons.upload_file),
+                      label: Text(tr('اختيار ملف الجدول', 'Choose the schedule file')),
+                    ),
+                    const SizedBox(height: 18),
+                    Text(tr('أو الصق نص الجدول', 'Or paste the schedule text'),
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, color: p.accent)),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _paste,
+                            icon: const Icon(Icons.content_paste, size: 18),
+                            label: Text(tr('لصق من الحافظة', 'Paste')),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () =>
+                                setState(() => ctrl.text = sampleSchedule()),
+                            icon: const Icon(Icons.article, size: 18),
+                            label: Text(tr('عرض مثال', 'Example')),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    fieldBox(
+                        p,
+                        tr('نص الجدول', 'Schedule text'),
+                        Icons.table_chart,
+                        ctrl,
+                        tr('السبت, 9:00 ص, 11:00 ص, Pure Math, د. أحمد, AI101, محاضرة',
+                            'Saturday, 9:00 AM, 11:00 AM, Pure Math, Dr. Ahmed, AI101, Lecture'),
+                        maxLines: 12),
+                    if (msg != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Text(msg!,
+                            style: TextStyle(
+                                color: Colors.red.shade400,
+                                fontWeight: FontWeight.bold)),
+                      ),
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: () => _apply(empty: false),
+                      icon: const Icon(Icons.check),
+                      label: Text(tr('تطبيق الجدول الجديد', 'Apply the new schedule')),
+                    ),
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      onPressed: () => _apply(empty: true),
+                      icon: const Icon(Icons.note_add),
+                      label: Text(tr('البدء بجدول فارغ', 'Start with a blank schedule')),
+                    ),
                   ],
                 ),
               ),
