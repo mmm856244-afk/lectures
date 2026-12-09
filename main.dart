@@ -216,6 +216,9 @@ int clampLead(int l, int start) {
 int leadOf(Item it) => clampLead(it.lead ?? AppSettings.defLead, startMinOf(it));
 
 
+
+// ---------------- اسم الكلية والجدول المخصص ----------------
+
 // جدول المستوى الأول كامل: 16 جروب (الوقت بنظام 24 ساعة)
 // الجروبات: A1..A4 / B1..B4 / C1..C4 / D1..D4
 const Map<String, List<Item>> allSchedules = {
@@ -429,22 +432,6 @@ const Map<String, List<Item>> allSchedules = {
   ],
 };
 
-// ---------------- اسم الكلية والجدول المخصص ----------------
-const String kCustomGroup = 'CUSTOM';
-bool get isCustom => AppSettings.group == kCustomGroup;
-
-String appTitle() {
-  final t = AppSettings.title;
-  return (t == null || t.trim().isEmpty) ? 'Timetable AI' : t.trim();
-}
-
-String groupLabel() =>
-    isCustom ? tr('جدول مخصص', 'Custom schedule') : (AppSettings.group ?? '-');
-
-String groupChipText() => isCustom
-    ? tr('جدول مخصص', 'Custom schedule')
-    : '${tr('الجروب', 'Group')}: ${AppSettings.group}';
-
 // ---------------- المواعيد (اختبارات وتكليفات) ----------------
 const List<String> taskKinds = ['assignment', 'quiz', 'midterm', 'final'];
 
@@ -515,59 +502,27 @@ String dateText(DateTime d) =>
 String dateTimeText(DateTime d) =>
     '${dateText(d)}  •  ${fmt(d.hour, d.minute)}';
 
-// مدة "قبل كذا" بصياغة سليمة
-String beforeText(int m) {
-  const ar = {
-    15: 'قبل 15 دقيقة',
-    30: 'قبل 30 دقيقة',
-    60: 'قبل ساعة',
-    120: 'قبل ساعتين',
-    180: 'قبل 3 ساعات',
-    360: 'قبل 6 ساعات',
-    720: 'قبل 12 ساعة',
-    1440: 'قبل يوم',
-    2880: 'قبل يومين',
-    4320: 'قبل 3 أيام',
-    10080: 'قبل أسبوع',
-  };
-  const en = {
-    15: '15 min before',
-    30: '30 min before',
-    60: '1 hour before',
-    120: '2 hours before',
-    180: '3 hours before',
-    360: '6 hours before',
-    720: '12 hours before',
-    1440: '1 day before',
-    2880: '2 days before',
-    4320: '3 days before',
-    10080: '1 week before',
-  };
-  return (isAr ? ar : en)[m] ?? (isAr ? 'قبل $m دقيقة' : '$m min before');
-}
-
-const List<int> taskAlarmPresets = [15, 30, 60, 120, 180, 1440];
-const List<int> taskStudyPresets = [180, 360, 720, 1440, 2880, 4320, 10080];
-
 class Task {
   final int id;
   final String kind; // assignment / quiz / midterm / final
   final String course;
   final int ms; // وقت الموعد (بالملي ثانية)
   final String note;
-  final int alarmLead; // المنبّه الأول قبل الموعد بكم دقيقة
-  final int studyLead; // تذكير المذاكرة قبل الموعد بكم دقيقة (0 = بدون)
+  final int alarmMs; // وقت المنبّه والإشعار (يحدده المستخدم)
+  final int studyMs; // وقت تذكير المذاكرة (0 = بدون)
   const Task({
     required this.id,
     required this.kind,
     required this.course,
     required this.ms,
     required this.note,
-    required this.alarmLead,
-    required this.studyLead,
+    required this.alarmMs,
+    required this.studyMs,
   });
 
   DateTime get when => DateTime.fromMillisecondsSinceEpoch(ms);
+  DateTime get alarmAt => DateTime.fromMillisecondsSinceEpoch(alarmMs);
+  DateTime get studyAt => DateTime.fromMillisecondsSinceEpoch(studyMs);
 
   Task withId(int newId) => Task(
       id: newId,
@@ -575,8 +530,8 @@ class Task {
       course: course,
       ms: ms,
       note: note,
-      alarmLead: alarmLead,
-      studyLead: studyLead);
+      alarmMs: alarmMs,
+      studyMs: studyMs);
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -584,159 +539,26 @@ class Task {
         'course': course,
         'ms': ms,
         'note': note,
-        'alarm': alarmLead,
-        'study': studyLead,
+        'alarmMs': alarmMs,
+        'studyMs': studyMs,
       };
 
-  factory Task.fromJson(Map<String, dynamic> j) => Task(
-        id: j['id'] as int,
-        kind: (j['kind'] as String?) ?? 'quiz',
-        course: (j['course'] as String?) ?? '',
-        ms: j['ms'] as int,
-        note: (j['note'] as String?) ?? '',
-        alarmLead: (j['alarm'] as int?) ?? 60,
-        studyLead: (j['study'] as int?) ?? 0,
-      );
-}
-
-// ---------------- استيراد جدول جديد من نص ----------------
-class ParsedSchedule {
-  final List<Item> items;
-  final List<String> errors;
-  ParsedSchedule(this.items, this.errors);
-}
-
-int? parseDayName(String s) {
-  var t = s.trim().toLowerCase();
-  t = t.replaceFirst(RegExp(r'^يوم\s+'), '');
-  const map = {
-    'السبت': 6, 'سبت': 6, 'sat': 6, 'saturday': 6,
-    'الأحد': 7, 'الاحد': 7, 'أحد': 7, 'احد': 7, 'sun': 7, 'sunday': 7,
-    'الاثنين': 1, 'الإثنين': 1, 'الأثنين': 1, 'اثنين': 1, 'إثنين': 1,
-    'mon': 1, 'monday': 1,
-    'الثلاثاء': 2, 'ثلاثاء': 2, 'tue': 2, 'tuesday': 2,
-    'الأربعاء': 3, 'الاربعاء': 3, 'أربعاء': 3, 'اربعاء': 3,
-    'wed': 3, 'wednesday': 3,
-    'الخميس': 4, 'خميس': 4, 'thu': 4, 'thursday': 4,
-    'الجمعة': 5, 'جمعة': 5, 'fri': 5, 'friday': 5,
-  };
-  return map[t];
-}
-
-// يقبل: 9:00 / 09:00 / 9:00 ص / 1:00 م / 1:00 PM / أرقام عربية
-int? parseClock(String s) {
-  var t = s.trim().toLowerCase();
-  const ad = '٠١٢٣٤٥٦٧٨٩';
-  for (var i = 0; i < 10; i++) {
-    t = t.replaceAll(ad[i], '$i');
+  factory Task.fromJson(Map<String, dynamic> j) {
+    final ms = j['ms'] as int;
+    final alarmLead = (j['alarm'] as int?) ?? 60;
+    final studyLead = (j['study'] as int?) ?? 0;
+    return Task(
+      id: j['id'] as int,
+      kind: (j['kind'] as String?) ?? 'quiz',
+      course: (j['course'] as String?) ?? '',
+      ms: ms,
+      note: (j['note'] as String?) ?? '',
+      alarmMs: (j['alarmMs'] as int?) ?? (ms - alarmLead * 60000),
+      studyMs:
+          (j['studyMs'] as int?) ?? (studyLead > 0 ? ms - studyLead * 60000 : 0),
+    );
   }
-  final pm = RegExp(r'(pm|م)\s*$').hasMatch(t);
-  final am = RegExp(r'(am|ص)\s*$').hasMatch(t);
-  final m = RegExp(r'^(\d{1,2})(?:[:.](\d{2}))?').firstMatch(t);
-  if (m == null) return null;
-  var h = int.parse(m.group(1)!);
-  final mi = int.parse(m.group(2) ?? '0');
-  if (h > 23 || mi > 59) return null;
-  if (pm && h < 12) h += 12;
-  if (am && h == 12) h = 0;
-  return h * 60 + mi;
 }
-
-// يتعرف على أسماء الأعمدة في أول سطر (عربي أو إنجليزي) ويرجع مواضعها
-Map<String, int>? headerMap(List<String> f) {
-  const names = {
-    'day': ['اليوم', 'يوم', 'day', 'days'],
-    'start': ['البداية', 'بداية', 'من', 'وقت البداية', 'start', 'from', 'start time', 'begin'],
-    'end': ['النهاية', 'نهاية', 'إلى', 'الى', 'وقت النهاية', 'end', 'to', 'end time'],
-    'course': ['المادة', 'مادة', 'اسم المادة', 'الكورس', 'course', 'subject', 'course name'],
-    'person': ['الدكتور', 'دكتور', 'المحاضر', 'المعيد', 'الدكتور / المعيد', 'الدكتور/المعيد', 'المدرس', 'اسم الدكتور', 'doctor', 'instructor', 'teacher', 'lecturer', 'ta', 'professor'],
-    'room': ['القاعة', 'قاعة', 'المكان', 'room', 'hall', 'location', 'place'],
-    'kind': ['النوع', 'نوع', 'type', 'kind'],
-  };
-  final m = <String, int>{};
-  for (var i = 0; i < f.length; i++) {
-    final t = f[i].trim().toLowerCase();
-    for (final e in names.entries) {
-      if (e.value.contains(t) && !m.containsKey(e.key)) m[e.key] = i;
-    }
-  }
-  if (m.containsKey('day') &&
-      m.containsKey('start') &&
-      m.containsKey('end') &&
-      m.containsKey('course')) {
-    return m;
-  }
-  return null;
-}
-
-ParsedSchedule parseSchedule(String text) {
-  final items = <Item>[];
-  final errors = <String>[];
-  final lines = text.split('\n');
-  var id = 1000;
-  // الترتيب الافتراضي للأعمدة إن لم توجد أسماء أعمدة
-  var cDay = 0, cStart = 1, cEnd = 2, cCourse = 3;
-  var cPerson = 4, cRoom = 5, cKind = 6;
-  var first = true;
-  for (var i = 0; i < lines.length; i++) {
-    final line = lines[i].replaceAll('\r', '');
-    if (line.trim().isEmpty || line.trim().startsWith('#')) continue;
-    final f = (line.contains('\t')
-            ? line.split('\t')
-            : line.split(RegExp(r'[,،;|]')))
-        .map((e) => e.trim())
-        .toList();
-    if (first) {
-      first = false;
-      final hm = headerMap(f);
-      if (hm != null) {
-        cDay = hm['day']!;
-        cStart = hm['start']!;
-        cEnd = hm['end']!;
-        cCourse = hm['course']!;
-        cPerson = hm['person'] ?? -1;
-        cRoom = hm['room'] ?? -1;
-        cKind = hm['kind'] ?? -1;
-        continue;
-      }
-    }
-    String at(int k) => (k >= 0 && k < f.length) ? f[k] : '';
-    final day = parseDayName(at(cDay));
-    if (day == null &&
-        (line.trim().startsWith('اليوم') ||
-            line.trim().toLowerCase().startsWith('day'))) {
-      continue;
-    }
-    final st = parseClock(at(cStart));
-    final en = parseClock(at(cEnd));
-    final course = at(cCourse);
-    if (day == null || st == null || en == null || course.isEmpty || en <= st) {
-      errors.add(tr('السطر ${i + 1}: بيانات غير مفهومة',
-          'Line ${i + 1}: unreadable data'));
-      continue;
-    }
-    final k = at(cKind).toLowerCase();
-    final isSection = k.contains('سكشن') ||
-        k.contains('section') ||
-        k.contains('lab') ||
-        k.contains('عملي') ||
-        k.contains('تطبيق');
-    items.add(Item(day, st ~/ 60, st % 60, en ~/ 60, en % 60, course,
-        at(cPerson), at(cRoom), !isSection,
-        id: id++));
-  }
-  return ParsedSchedule(items, errors);
-}
-
-String sampleSchedule() => isAr
-    ? 'اليوم, البداية, النهاية, المادة, الدكتور, القاعة, النوع\n'
-        'السبت, 9:00 ص, 11:00 ص, Pure Math, د. أحمد, AI101, محاضرة\n'
-        'السبت, 11:00 ص, 1:00 م, Pure Math, م. منى, AI102, سكشن\n'
-        'الأحد, 1:00 م, 3:00 م, English, د. خالد, AI103, محاضرة'
-    : 'Day, Start, End, Course, Doctor, Room, Type\n'
-        'Saturday, 9:00 AM, 11:00 AM, Pure Math, Dr. Ahmed, AI101, Lecture\n'
-        'Saturday, 11:00 AM, 1:00 PM, Pure Math, Eng. Mona, AI102, Section\n'
-        'Sunday, 1:00 PM, 3:00 PM, English, Dr. Khaled, AI103, Lecture';
 
 Future<int?> pickClock(BuildContext context, int initial, String help) async {
   final r = await showTimePicker(
@@ -781,7 +603,7 @@ Widget fieldBox(Pal p, String label, IconData icon, TextEditingController c,
           maxLines: maxLines,
           style: TextStyle(fontSize: 16, color: p.text),
           decoration: InputDecoration(
-            hintText: hint,
+            hintText: hint.isEmpty ? null : hint,
             hintStyle: TextStyle(color: p.faint),
             filled: true,
             fillColor: p.dark ? const Color(0xFF0D1633) : const Color(0xFFF1F4FB),
@@ -832,7 +654,6 @@ const List<int> dayOrder = [6, 7, 1, 2, 3, 4, 5];
 
 // ---------------- الإعدادات ----------------
 class AppSettings {
-  static String? group; // null = لسه ما اخترتش جروب
   static String? soundUri; // null = الصوت الافتراضي
   static String soundTitle = '';
   static bool vibrate = true;
@@ -842,7 +663,7 @@ class AppSettings {
   static int themeMode = 0; // 0 حسب الموبايل، 1 نهاري، 2 ليلي
   static int defLead = 5; // المنبه قبل المحاضرة بكام دقيقة (الافتراضي)
 
-  static String? title; // اسم الكلية / عنوان الشاشة (null = الافتراضي)
+  static String? group; // null = لسه ما اخترتش جروب
   static List<Task> tasks = []; // الاختبارات والتكليفات
   static int nextTaskId = 1;
 
@@ -855,7 +676,6 @@ class AppSettings {
 
   static Future<void> load() async {
     final p = await SharedPreferences.getInstance();
-    group = p.getString('group');
     soundUri = p.getString('soundUri');
     soundTitle = p.getString('soundTitle') ?? '';
     vibrate = p.getBool('vibrate') ?? true;
@@ -864,7 +684,7 @@ class AppSettings {
     lang = p.getString('lang') ?? 'ar';
     themeMode = p.getInt('themeMode') ?? 0;
     defLead = p.getInt('defLead') ?? 5;
-    title = p.getString('title');
+    group = p.getString('group');
     tasks = [];
     final rawTasks = p.getString('tasks');
     if (rawTasks != null) {
@@ -888,11 +708,6 @@ class AppSettings {
 
   static Future<void> save() async {
     final p = await SharedPreferences.getInstance();
-    if (group == null) {
-      await p.remove('group');
-    } else {
-      await p.setString('group', group!);
-    }
     if (soundUri == null) {
       await p.remove('soundUri');
     } else {
@@ -905,10 +720,10 @@ class AppSettings {
     await p.setString('lang', lang);
     await p.setInt('themeMode', themeMode);
     await p.setInt('defLead', defLead);
-    if (title == null) {
-      await p.remove('title');
+    if (group == null) {
+      await p.remove('group');
     } else {
-      await p.setString('title', title!);
+      await p.setString('group', group!);
     }
   }
 
@@ -1171,21 +986,20 @@ Future<void> _scheduleAllNow() async {
   // منبّهات الاختبارات والتكليفات (منبّه قبل الموعد + تذكير مذاكرة اختياري)
   final nowTz = tz.TZDateTime.now(tz.local);
   for (final tk in List<Task>.from(AppSettings.tasks)) {
-    final at = tz.TZDateTime.from(tk.when, tz.local);
     final label = taskLabel(tk.kind);
     final lines = <String>[
       iso('${tr('الموعد', 'Date')}: ${dateTimeText(tk.when)}'),
       if (tk.note.isNotEmpty) iso('${tr('ملاحظة', 'Note')}: ${tk.note}'),
     ];
-    final examAt = at.subtract(Duration(minutes: tk.alarmLead));
+    final examAt = tz.TZDateTime.from(tk.alarmAt, tz.local);
     if (examAt.isAfter(nowTz)) {
       ScheduleStatus.expected++;
       final title = tk.course.isEmpty ? label : '$label: ${tk.course}';
       await oneShot(100000 + tk.id * 2, title, lines.join('   |   '),
           lines.join('\n'), label, examAt);
     }
-    if (tk.studyLead > 0) {
-      final studyAt = at.subtract(Duration(minutes: tk.studyLead));
+    if (tk.studyMs > 0) {
+      final studyAt = tz.TZDateTime.from(tk.studyAt, tz.local);
       if (studyAt.isAfter(nowTz)) {
         ScheduleStatus.expected++;
         final head = tr('تذكير بالمذاكرة', 'Study reminder');
@@ -1301,7 +1115,7 @@ class MyApp extends StatelessWidget {
       builder: (context, _, __) {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
-          title: 'Timetable AI',
+          title: 'Lecture schedule',
           locale: Locale(AppSettings.lang),
           supportedLocales: const [Locale('ar'), Locale('en')],
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
@@ -1710,9 +1524,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: AlignmentDirectional.centerStart,
-                    child: Text(appTitle(),
-                        maxLines: 1,
-                        style: const TextStyle(
+                    child: const Text('Timetable AI',
+                        textDirection: TextDirection.ltr,
+                        style: TextStyle(
                           color: Colors.white,
                           fontSize: 34,
                           fontWeight: FontWeight.w900,
@@ -1734,7 +1548,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(groupChipText(),
+                          Text('${tr('الجروب', 'Group')}: ${AppSettings.group}',
                               style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 16,
@@ -1925,11 +1739,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       _info(p, Icons.event, dateTimeText(t.when)),
                       if (t.note.isNotEmpty) _info(p, Icons.notes, t.note),
                       _info(p, Icons.alarm,
-                          '${tr('المنبّه', 'Alarm')}: ${beforeText(t.alarmLead)}',
+                          '${tr('المنبّه', 'Alarm')}: ${dateTimeText(t.alarmAt)}',
                           color: p.faint),
-                      if (t.studyLead > 0)
+                      if (t.studyMs > 0)
                         _info(p, Icons.menu_book,
-                            '${tr('تذكير المذاكرة', 'Study reminder')}: ${beforeText(t.studyLead)}',
+                            '${tr('تذكير المذاكرة', 'Study reminder')}: ${dateTimeText(t.studyAt)}',
                             color: p.faint),
                       if (past)
                         _info(p, Icons.check_circle,
@@ -2341,13 +2155,13 @@ class _EditSheetState extends State<EditSheet> {
                     fontSize: 21, fontWeight: FontWeight.bold, color: p.text)),
             const SizedBox(height: 14),
             _field(p, tr('اسم المادة', 'Course name'), Icons.book, course,
-                tr('مثال: Pure Math', 'e.g. Pure Math')),
+                ''),
             const SizedBox(height: 10),
             _field(p, tr('اسم الدكتور / المعيد', 'Doctor / TA name'),
-                Icons.person, person, tr('مثال: د. أحمد', 'e.g. Dr. Ahmed')),
+                Icons.person, person, ''),
             const SizedBox(height: 10),
             _field(p, tr('رقم القاعة', 'Room number'), Icons.location_on, room,
-                tr('مثال: AI101', 'e.g. AI101')),
+                ''),
             _label(p, tr('النوع', 'Type')),
             SizedBox(
               width: double.infinity,
@@ -2848,51 +2662,6 @@ class _SettingsPageState extends State<SettingsPage> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _openImport() async {
-    await Navigator.push(context,
-        MaterialPageRoute(builder: (_) => const ImportSchedulePage()));
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _editTitle() async {
-    final c = TextEditingController(text: AppSettings.title ?? '');
-    final r = await showDialog<String>(
-      context: context,
-      builder: (d) => AlertDialog(
-        title: Text(
-            tr('اسم الكلية / عنوان الشاشة', 'College name / screen title')),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: c,
-              maxLength: 30,
-              autofocus: true,
-              decoration: const InputDecoration(hintText: 'Timetable AI'),
-            ),
-            const SizedBox(height: 6),
-            Text(tr('اتركه فارغًا للعودة إلى الاسم الافتراضي.',
-                'Leave it empty to return to the default name.')),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(d),
-              child: Text(tr('رجوع', 'Back'))),
-          FilledButton(
-              onPressed: () => Navigator.pop(d, c.text.trim()),
-              child: Text(tr('حفظ', 'Save'))),
-        ],
-      ),
-    );
-    if (r == null) return;
-    AppSettings.title = r.isEmpty ? null : r;
-    await AppSettings.save();
-    AppSettings.notify();
-    if (mounted) setState(() {});
-  }
-
   Future<void> _resetSchedule() async {
     final yes = await showDialog<bool>(
       context: context,
@@ -2952,27 +2721,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     _box(ListTile(
                       leading: Icon(Icons.groups, color: p.accent),
                       title: Text(tr('الجروب', 'Group')),
-                      subtitle: Text(groupLabel()),
+                      subtitle: Text(AppSettings.group ?? '-'),
                       trailing: Icon(chevron()),
                       onTap: _changeGroup,
-                    )),
-                    _box(ListTile(
-                      leading: Icon(Icons.school, color: p.accent),
-                      title: Text(tr('اسم الكلية / عنوان الشاشة',
-                          'College name / screen title')),
-                      subtitle: Text(appTitle()),
-                      trailing: Icon(Icons.edit, size: 20, color: p.accent),
-                      onTap: _editTitle,
-                    )),
-                    _box(ListTile(
-                      leading: Icon(Icons.swap_horiz, color: p.accent),
-                      title: Text(tr('استبدال الجدول بالكامل',
-                          'Replace the whole schedule')),
-                      subtitle: Text(tr(
-                          'أضف جدولًا جديدًا فيُضبط التطبيق والمنبّهات عليه تلقائيًا',
-                          'Add a new schedule and the app and alarms adapt to it')),
-                      trailing: Icon(chevron()),
-                      onTap: _openImport,
                     )),
                     _box(Padding(
                       padding: const EdgeInsets.all(16),
@@ -3046,16 +2797,28 @@ class _SettingsPageState extends State<SettingsPage> {
                                   "The alarm rings this long before every lecture (half an hour at most), unless you set a custom time for one. It can't be turned off."),
                               style: TextStyle(fontSize: 13, color: p.faint)),
                           const SizedBox(height: 10),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 4,
+                          Row(
                             children: [
-                              for (final m in const [5, 10, 15, 20, 30])
-                                ChoiceChip(
-                                  label: Text(leadText(m)),
-                                  selected: AppSettings.defLead == m,
-                                  onSelected: (_) => _setDefLead(m),
+                              Expanded(
+                                child: Slider(
+                                  value: AppSettings.defLead.toDouble(),
+                                  min: 0,
+                                  max: 30,
+                                  divisions: 30,
+                                  label: leadText(AppSettings.defLead),
+                                  onChanged: (v) => setState(
+                                      () => AppSettings.defLead = v.round()),
+                                  onChangeEnd: (v) => _setDefLead(v.round()),
                                 ),
+                              ),
+                              SizedBox(
+                                width: 84,
+                                child: Text(leadText(AppSettings.defLead),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: p.text)),
+                              ),
                             ],
                           ),
                         ],
@@ -3115,8 +2878,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         ],
                       ),
                     )),
-                    if (!isCustom)
-                      _box(ListTile(
+                    _box(ListTile(
                       leading: Icon(Icons.restore, color: p.accent),
                       title: Text(
                           tr('استرجاع الجدول الأصلي', 'Restore original schedule')),
@@ -3134,7 +2896,7 @@ class _SettingsPageState extends State<SettingsPage> {
                           _boxTitle(Icons.info_outline,
                               tr('تفاصيل التطبيق', 'App details')),
                           const SizedBox(height: 10),
-                          const Text('Timetable AI',
+                          const Text('Lecture schedule',
                               textDirection: TextDirection.ltr,
                               style: TextStyle(
                                   fontSize: 18, fontWeight: FontWeight.w800)),
@@ -3197,8 +2959,11 @@ class _TaskSheetState extends State<TaskSheet> {
   late String kind;
   late DateTime date;
   late int timeMin;
-  late int alarmLead;
-  late int studyLead;
+  late DateTime alarmAt;
+  bool alarmCustom = false;
+  bool studyOn = false;
+  late DateTime studyAt;
+  bool studyCustom = false;
   String? error;
 
   @override
@@ -3211,9 +2976,16 @@ class _TaskSheetState extends State<TaskSheet> {
     final base = t?.when ?? DateTime.now().add(const Duration(days: 1));
     date = DateTime(base.year, base.month, base.day);
     timeMin = t != null ? base.hour * 60 + base.minute : 9 * 60;
-    alarmLead = t?.alarmLead ?? 60;
-    studyLead = t?.studyLead ?? 1440;
-    if (studyLead != 0 && studyLead <= alarmLead) studyLead = 0;
+    if (t != null) {
+      alarmAt = t.alarmAt;
+      alarmCustom = true;
+      studyOn = t.studyMs > 0;
+      studyAt = studyOn ? t.studyAt : alarmAt.subtract(const Duration(days: 1));
+      studyCustom = studyOn;
+    } else {
+      alarmAt = when.subtract(const Duration(hours: 1));
+      studyAt = alarmAt.subtract(const Duration(days: 1));
+    }
   }
 
   @override
@@ -3226,12 +2998,35 @@ class _TaskSheetState extends State<TaskSheet> {
   DateTime get when =>
       DateTime(date.year, date.month, date.day, timeMin ~/ 60, timeMin % 60);
 
+  // قيم مقترحة تتبع الموعد ما لم يحدد المستخدم وقتًا بنفسه
+  void _syncDefaults() {
+    if (!alarmCustom) alarmAt = when.subtract(const Duration(hours: 1));
+    if (!studyCustom) studyAt = alarmAt.subtract(const Duration(days: 1));
+  }
+
+  Future<DateTime?> _pickDateTime(DateTime initial, String help) async {
+    final d = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+      helpText: help,
+      cancelText: tr('إلغاء', 'Cancel'),
+      confirmText: tr('التالي', 'Next'),
+    );
+    if (d == null || !mounted) return null;
+    final m = await pickClock(
+        context, initial.hour * 60 + initial.minute, help);
+    if (m == null) return null;
+    return DateTime(d.year, d.month, d.day, m ~/ 60, m % 60);
+  }
+
   Future<void> _pickDate() async {
     final r = await showDatePicker(
       context: context,
       initialDate: date,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now().add(const Duration(days: 730)),
+      lastDate: DateTime(2100),
       helpText: tr('تاريخ الموعد', 'Date'),
       cancelText: tr('إلغاء', 'Cancel'),
       confirmText: tr('موافق', 'OK'),
@@ -3239,6 +3034,7 @@ class _TaskSheetState extends State<TaskSheet> {
     if (r == null) return;
     setState(() {
       date = DateTime(r.year, r.month, r.day);
+      _syncDefaults();
       error = null;
     });
   }
@@ -3248,27 +3044,58 @@ class _TaskSheetState extends State<TaskSheet> {
     if (m == null) return;
     setState(() {
       timeMin = m;
+      _syncDefaults();
+      error = null;
+    });
+  }
+
+  Future<void> _pickAlarm() async {
+    final r = await _pickDateTime(
+        alarmAt, tr('وقت المنبّه والإشعار', 'Alarm and notification time'));
+    if (r == null) return;
+    setState(() {
+      alarmAt = r;
+      alarmCustom = true;
+      _syncDefaults();
+      error = null;
+    });
+  }
+
+  Future<void> _pickStudy() async {
+    final r = await _pickDateTime(
+        studyAt, tr('وقت تذكير المذاكرة', 'Study reminder time'));
+    if (r == null) return;
+    setState(() {
+      studyAt = r;
+      studyCustom = true;
       error = null;
     });
   }
 
   void _save() {
     final name = course.text.trim();
-    if (name.isEmpty) {
-      setState(() => error = tr('يرجى كتابة اسم المادة', 'Enter the course name'));
-      return;
-    }
-    final w = when;
     final now = DateTime.now();
-    if (!w.isAfter(now)) {
-      setState(() => error = tr('يجب أن يكون الموعد في المستقبل',
-          'The date must be in the future'));
-      return;
+    final w = when;
+    String? err;
+    if (name.isEmpty) {
+      err = tr('يرجى كتابة اسم المادة', 'Enter the course name');
+    } else if (!w.isAfter(now)) {
+      err = tr('يجب أن يكون الموعد في المستقبل', 'The date must be in the future');
+    } else if (!alarmAt.isAfter(now)) {
+      err = tr('وقت المنبّه قد فات، اختر وقتًا لاحقًا',
+          'The alarm time has already passed. Choose a later time.');
+    } else if (alarmAt.isAfter(w)) {
+      err = tr('يجب أن يكون المنبّه قبل الموعد أو في موعده',
+          'The alarm must be before (or at) the date');
+    } else if (studyOn && !studyAt.isAfter(now)) {
+      err = tr('وقت تذكير المذاكرة قد فات، اختر وقتًا لاحقًا',
+          'The study reminder time has already passed. Choose a later time.');
+    } else if (studyOn && !studyAt.isBefore(alarmAt)) {
+      err = tr('يجب أن يكون تذكير المذاكرة قبل المنبّه الأول',
+          'The study reminder must be earlier than the first alarm');
     }
-    if (!w.subtract(Duration(minutes: alarmLead)).isAfter(now)) {
-      setState(() => error = tr(
-          'وقت المنبّه قد فات، اختر مدة أقصر أو موعدًا لاحقًا',
-          'The alarm time has already passed. Choose a shorter lead or a later date.'));
+    if (err != null) {
+      setState(() => error = err);
       return;
     }
     final old = widget.task;
@@ -3280,8 +3107,8 @@ class _TaskSheetState extends State<TaskSheet> {
         course: name,
         ms: w.millisecondsSinceEpoch,
         note: note.text.trim(),
-        alarmLead: alarmLead,
-        studyLead: studyLead,
+        alarmMs: alarmAt.millisecondsSinceEpoch,
+        studyMs: studyOn ? studyAt.millisecondsSinceEpoch : 0,
       ),
     );
   }
@@ -3327,8 +3154,6 @@ class _TaskSheetState extends State<TaskSheet> {
   Widget build(BuildContext context) {
     final p = Pal.of(context);
     final bottom = MediaQuery.of(context).viewInsets.bottom;
-    final courses = <String>{for (final e in items) e.course}.toList();
-    final studyOptions = taskStudyPresets.where((m) => m > alarmLead).toList();
     return Container(
       decoration: BoxDecoration(
         color: p.bg2,
@@ -3372,22 +3197,7 @@ class _TaskSheetState extends State<TaskSheet> {
               ],
             ),
             const SizedBox(height: 14),
-            fieldBox(p, tr('اسم المادة', 'Course name'), Icons.book, course,
-                tr('مثال: Pure Math', 'e.g. Pure Math')),
-            if (courses.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 0,
-                children: [
-                  for (final c in courses)
-                    ActionChip(
-                      label: Text(c, textDirection: TextDirection.ltr),
-                      onPressed: () => setState(() => course.text = c),
-                    ),
-                ],
-              ),
-            ],
+            fieldBox(p, tr('اسم المادة', 'Course name'), Icons.book, course, ''),
             const SizedBox(height: 14),
             Row(
               children: [
@@ -3402,52 +3212,46 @@ class _TaskSheetState extends State<TaskSheet> {
             ),
             const SizedBox(height: 14),
             fieldBox(p, tr('ملاحظة (اختياري)', 'Note (optional)'), Icons.notes,
-                note, tr('مثال: الفصل الثالث والرابع', 'e.g. Chapters 3 and 4'),
+                note, '',
                 maxLines: 3),
-            _label(p, tr('المنبّه والإشعار قبل الموعد', 'Alarm and notification')),
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              children: [
-                for (final m in taskAlarmPresets)
-                  ChoiceChip(
-                    label: Text(beforeText(m)),
-                    selected: alarmLead == m,
-                    showCheckmark: false,
-                    onSelected: (_) => setState(() {
-                      alarmLead = m;
-                      if (studyLead != 0 && studyLead <= m) studyLead = 0;
+            _label(p, tr('المنبّه والإشعار', 'Alarm and notification')),
+            _tile(p, Icons.alarm, tr('وقت الرنين الذي تحدده', 'Ring time you choose'),
+                dateTimeText(alarmAt), _pickAlarm),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+              decoration: p.cardDeco(r: 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                        tr('تذكير بالمذاكرة (منبّه ثانٍ أبكر)',
+                            'Study reminder (an earlier second alarm)'),
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, color: p.text)),
+                    value: studyOn,
+                    onChanged: (v) => setState(() {
+                      studyOn = v;
                       error = null;
                     }),
                   ),
-              ],
-            ),
-            _label(p, tr('تذكير بالمذاكرة (منبّه ثانٍ أبكر)',
-                'Study reminder (an earlier second alarm)')),
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              children: [
-                ChoiceChip(
-                  label: Text(tr('بدون', 'None')),
-                  selected: studyLead == 0,
-                  showCheckmark: false,
-                  onSelected: (_) => setState(() => studyLead = 0),
-                ),
-                for (final m in studyOptions)
-                  ChoiceChip(
-                    label: Text(beforeText(m)),
-                    selected: studyLead == m,
-                    showCheckmark: false,
-                    onSelected: (_) => setState(() => studyLead = m),
-                  ),
-              ],
+                  if (studyOn)
+                    _tile(
+                        p,
+                        Icons.menu_book,
+                        tr('وقت تذكير المذاكرة', 'Study reminder time'),
+                        dateTimeText(studyAt),
+                        _pickStudy),
+                ],
+              ),
             ),
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(
-                  tr('يرنّ المنبّه ويظهر الإشعار قبل الموعد بالمدة المختارة، ولا يمكن إلغاؤه. وإن اخترت تذكيرًا بالمذاكرة فسيصلك منبّه آخر في وقت أبكر.',
-                      'The alarm and notification fire before the date by the chosen time and cannot be turned off. If you choose a study reminder, a second earlier alarm will ring.'),
+                  tr('يرنّ المنبّه ويظهر الإشعار في الوقت الذي تحدده، ولا يمكن إلغاؤه. وإن فعّلت تذكير المذاكرة فسيصلك منبّه آخر في وقت أبكر تحدده أنت.',
+                      'The alarm and notification fire at the time you choose and cannot be turned off. If you enable the study reminder, a second earlier alarm will ring at the time you choose.'),
                   style: TextStyle(fontSize: 13, color: p.faint, height: 1.4)),
             ),
             if (error != null)
@@ -3477,203 +3281,5 @@ class _TaskSheetState extends State<TaskSheet> {
         ),
       ),
     );
-  }
-}
-
-// ---------------- استبدال الجدول بالكامل ----------------
-class ImportSchedulePage extends StatefulWidget {
-  const ImportSchedulePage({super.key});
-  @override
-  State<ImportSchedulePage> createState() => _ImportSchedulePageState();
-}
-
-class _ImportSchedulePageState extends State<ImportSchedulePage> {
-  final TextEditingController ctrl = TextEditingController();
-  String? msg;
-
-  @override
-  void dispose() {
-    ctrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _paste() async {
-    final d = await Clipboard.getData('text/plain');
-    final t = d?.text;
-    if (t == null || t.trim().isEmpty) {
-      setState(() => msg = tr('الحافظة فارغة', 'The clipboard is empty'));
-      return;
-    }
-    setState(() {
-      ctrl.text = t;
-      msg = null;
-    });
-  }
-
-  Future<void> _pickFile() async {
-    try {
-      final r = await sysCh.invokeMethod<Map>('pickSchedule');
-      if (r == null) return;
-      setState(() => msg = null);
-      await _apply(empty: false, text: (r['text'] as String?) ?? '');
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => msg = tr(
-          'تعذّرت قراءة الملف. استخدم ملف Excel بصيغة xlsx أو ملف CSV أو ملفًا نصيًا.',
-          'Could not read the file. Use an xlsx, CSV or plain text file.'));
-    }
-  }
-
-  Future<void> _apply({required bool empty, String? text}) async {
-    var its = <Item>[];
-    var errs = <String>[];
-    if (!empty) {
-      final r = parseSchedule(text ?? ctrl.text);
-      its = r.items;
-      errs = r.errors;
-      if (its.isEmpty) {
-        setState(() => msg = tr(
-                'لم يُتعرَّف على أي موعد. تأكد من وجود الأعمدة: اليوم، البداية، النهاية، المادة (والدكتور والقاعة والنوع اختياريًا).',
-                'No entries were recognised. Make sure the columns exist: day, start, end, course (doctor, room and type are optional).') +
-            (errs.isEmpty ? '' : '\n' + errs.take(4).join('\n')));
-        return;
-      }
-    }
-    final head = empty
-        ? tr('سيتم البدء بجدول فارغ.', 'A blank schedule will be created.')
-        : tr('تم التعرّف على ${its.length} موعد.',
-            '${its.length} entries recognised.');
-    var body = head;
-    if (errs.isNotEmpty) {
-      body += '\n\n' +
-          tr('تعذّر فهم ${errs.length} سطر:', '${errs.length} lines were skipped:') +
-          '\n' +
-          errs.take(5).join('\n');
-    }
-    body += '\n\n' +
-        tr('سيُحذف جدولك الحالي ويُستبدل بهذا الجدول، وتُضبط المنبّهات تلقائيًا. هل تريد المتابعة؟',
-            'Your current schedule will be replaced and the alarms will be set automatically. Continue?');
-    final yes = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: Text(tr('استبدال الجدول بالكامل', 'Replace the whole schedule')),
-        content: SingleChildScrollView(child: Text(body)),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(c, false),
-              child: Text(tr('رجوع', 'Back'))),
-          FilledButton(
-              onPressed: () => Navigator.pop(c, true),
-              child: Text(tr('استبدال', 'Replace'))),
-        ],
-      ),
-    );
-    if (yes != true) return;
-    AppSettings.group = kCustomGroup;
-    AppSettings.sched = its;
-    var mx = 999;
-    for (final e in its) {
-      if (e.id > mx) mx = e.id;
-    }
-    AppSettings.nextId = mx + 1;
-    await AppSettings.save();
-    await AppSettings.saveSchedule();
-    scheduleAll();
-    AppSettings.notify();
-    if (mounted) Navigator.pop(context, true);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return live((context) {
-      final p = Pal.of(context);
-      return Scaffold(
-        body: Container(
-          decoration: p.page,
-          child: Column(
-            children: [
-              pageHeader(context,
-                  tr('استبدال الجدول بالكامل', 'Replace the whole schedule')),
-              Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: p.cardDeco(r: 18),
-                      child: Text(
-                          tr('اختر ملف الجدول الجديد (Excel بصيغة xlsx أو CSV أو نص)، فيقرأ التطبيق بياناته ويبني الجدول ويضبط المنبّهات تلقائيًا. يلزم أن يحتوي الملف على أعمدة: اليوم، البداية، النهاية، المادة، الدكتور، القاعة، النوع.',
-                              'Choose the new schedule file (Excel xlsx, CSV or text). The app reads it, builds the schedule and sets the alarms automatically. The file needs these columns: day, start, end, course, doctor, room, type.'),
-                          style: TextStyle(color: p.sub, height: 1.5)),
-                    ),
-                    const SizedBox(height: 14),
-                    FilledButton.icon(
-                      onPressed: _pickFile,
-                      icon: const Icon(Icons.upload_file),
-                      label: Text(tr('اختيار ملف الجدول', 'Choose the schedule file')),
-                    ),
-                    const SizedBox(height: 18),
-                    Text(tr('أو الصق نص الجدول', 'Or paste the schedule text'),
-                        style: TextStyle(
-                            fontWeight: FontWeight.bold, color: p.accent)),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _paste,
-                            icon: const Icon(Icons.content_paste, size: 18),
-                            label: Text(tr('لصق من الحافظة', 'Paste')),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () =>
-                                setState(() => ctrl.text = sampleSchedule()),
-                            icon: const Icon(Icons.article, size: 18),
-                            label: Text(tr('عرض مثال', 'Example')),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    fieldBox(
-                        p,
-                        tr('نص الجدول', 'Schedule text'),
-                        Icons.table_chart,
-                        ctrl,
-                        tr('السبت, 9:00 ص, 11:00 ص, Pure Math, د. أحمد, AI101, محاضرة',
-                            'Saturday, 9:00 AM, 11:00 AM, Pure Math, Dr. Ahmed, AI101, Lecture'),
-                        maxLines: 12),
-                    if (msg != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: Text(msg!,
-                            style: TextStyle(
-                                color: Colors.red.shade400,
-                                fontWeight: FontWeight.bold)),
-                      ),
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: () => _apply(empty: false),
-                      icon: const Icon(Icons.check),
-                      label: Text(tr('تطبيق الجدول الجديد', 'Apply the new schedule')),
-                    ),
-                    const SizedBox(height: 10),
-                    OutlinedButton.icon(
-                      onPressed: () => _apply(empty: true),
-                      icon: const Icon(Icons.note_add),
-                      label: Text(tr('البدء بجدول فارغ', 'Start with a blank schedule')),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        bottomNavigationBar: bottomBar(context),
-      );
-    });
   }
 }
