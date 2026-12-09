@@ -660,7 +660,7 @@ class AppSettings {
   static bool use24 = false;
   static int chan = 0; // رقم قناة الإشعارات (بيتغير لما الصوت أو الاهتزاز يتغير)
   static String lang = 'ar'; // ar / en
-  static int themeMode = 0; // 0 حسب الموبايل، 1 نهاري، 2 ليلي
+  static int themeMode = 1; // 1 نهاري، 2 ليلي
   static int defLead = 5; // المنبه قبل المحاضرة بكام دقيقة (الافتراضي)
 
   static String? group; // null = لسه ما اخترتش جروب
@@ -682,7 +682,7 @@ class AppSettings {
     use24 = p.getBool('use24') ?? false;
     chan = p.getInt('chan') ?? 0;
     lang = p.getString('lang') ?? 'ar';
-    themeMode = p.getInt('themeMode') ?? 0;
+    themeMode = p.getInt('themeMode') ?? 1;
     defLead = p.getInt('defLead') ?? 5;
     group = p.getString('group');
     tasks = [];
@@ -1119,11 +1119,8 @@ class MyApp extends StatelessWidget {
           locale: Locale(AppSettings.lang),
           supportedLocales: const [Locale('ar'), Locale('en')],
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
-          themeMode: AppSettings.themeMode == 1
-              ? ThemeMode.light
-              : AppSettings.themeMode == 2
-                  ? ThemeMode.dark
-                  : ThemeMode.system,
+          themeMode:
+              AppSettings.themeMode == 2 ? ThemeMode.dark : ThemeMode.light,
           theme: buildTheme(Brightness.light),
           darkTheme: buildTheme(Brightness.dark),
           // بنحدد أقصى تكبير للخط عشان الشكل ما يبوظش لو الموبايل خطه كبير
@@ -2758,16 +2755,11 @@ class _SettingsPageState extends State<SettingsPage> {
                             child: SegmentedButton<int>(
                               segments: [
                                 ButtonSegment(
-                                    value: 0,
-                                    label: Text(tr('حسب الجهاز', 'System'),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis)),
-                                ButtonSegment(
                                     value: 1, label: Text(tr('نهاري', 'Light'))),
                                 ButtonSegment(
                                     value: 2, label: Text(tr('ليلي', 'Dark'))),
                               ],
-                              selected: {AppSettings.themeMode},
+                              selected: {AppSettings.themeMode == 2 ? 2 : 1},
                               onSelectionChanged: (s) => _setTheme(s.first),
                             ),
                           ),
@@ -3004,23 +2996,6 @@ class _TaskSheetState extends State<TaskSheet> {
     if (!studyCustom) studyAt = alarmAt.subtract(const Duration(days: 1));
   }
 
-  Future<DateTime?> _pickDateTime(DateTime initial, String help) async {
-    final d = await showDatePicker(
-      context: context,
-      initialDate: initial,
-      firstDate: DateTime(2020),
-      lastDate: DateTime(2100),
-      helpText: help,
-      cancelText: tr('إلغاء', 'Cancel'),
-      confirmText: tr('التالي', 'Next'),
-    );
-    if (d == null || !mounted) return null;
-    final m = await pickClock(
-        context, initial.hour * 60 + initial.minute, help);
-    if (m == null) return null;
-    return DateTime(d.year, d.month, d.day, m ~/ 60, m % 60);
-  }
-
   Future<void> _pickDate() async {
     final r = await showDatePicker(
       context: context,
@@ -3049,27 +3024,105 @@ class _TaskSheetState extends State<TaskSheet> {
     });
   }
 
-  Future<void> _pickAlarm() async {
-    final r = await _pickDateTime(
-        alarmAt, tr('وقت المنبّه والإشعار', 'Alarm and notification time'));
-    if (r == null) return;
-    setState(() {
-      alarmAt = r;
-      alarmCustom = true;
-      _syncDefaults();
-      error = null;
-    });
+  Future<DateTime?> _pickDateOnly(DateTime cur, String help) async {
+    final d = await showDatePicker(
+      context: context,
+      initialDate: cur,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+      helpText: help,
+      cancelText: tr('إلغاء', 'Cancel'),
+      confirmText: tr('موافق', 'OK'),
+    );
+    if (d == null) return null;
+    return DateTime(d.year, d.month, d.day, cur.hour, cur.minute);
   }
 
-  Future<void> _pickStudy() async {
-    final r = await _pickDateTime(
-        studyAt, tr('وقت تذكير المذاكرة', 'Study reminder time'));
-    if (r == null) return;
-    setState(() {
-      studyAt = r;
-      studyCustom = true;
-      error = null;
-    });
+  Future<DateTime?> _pickTimeOnly(DateTime cur, String help) async {
+    final m = await pickClock(context, cur.hour * 60 + cur.minute, help);
+    if (m == null) return null;
+    return DateTime(cur.year, cur.month, cur.day, m ~/ 60, m % 60);
+  }
+
+  // التاريخ قبل يوم الموعد بعدد أيام، مع إبقاء الساعة كما هي
+  DateTime _daysBefore(int days, DateTime keepTime) {
+    final d = DateTime(date.year, date.month, date.day - days);
+    return DateTime(d.year, d.month, d.day, keepTime.hour, keepTime.minute);
+  }
+
+  // محتوى خانة ضبط منبّه: اختيارات سريعة للتاريخ + تاريخ ووقت
+  Widget _alarmBox(Pal p,
+      {required IconData icon,
+      required String title,
+      required String subtitle,
+      required DateTime value,
+      required void Function(DateTime) onChange}) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    String lbl(int d) => d == 0
+        ? tr('يوم الموعد', 'Same day')
+        : d == 1
+            ? tr('قبل يوم', '1 day before')
+            : d == 2
+                ? tr('قبل يومين', '2 days before')
+                : d == 7
+                    ? tr('قبل أسبوع', '1 week before')
+                    : tr('قبل $d أيام', '$d days before');
+    final opts = [0, 1, 2, 3, 7]
+        .where((d) => !_daysBefore(d, value).isBefore(today))
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          Icon(icon, size: 20, color: p.accent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(title,
+                style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.bold,
+                    color: p.text)),
+          ),
+        ]),
+        const SizedBox(height: 4),
+        Text(subtitle, style: TextStyle(fontSize: 13, color: p.faint)),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final d in opts)
+              ChoiceChip(
+                label: Text(lbl(d)),
+                selected: dateKey(value) == dateKey(_daysBefore(d, value)),
+                showCheckmark: false,
+                onSelected: (_) => onChange(_daysBefore(d, value)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: _tile(p, Icons.event, tr('التاريخ', 'Date'), dateText(value),
+                  () async {
+                final r = await _pickDateOnly(value, title);
+                if (r != null) onChange(r);
+              }),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _tile(p, Icons.schedule, tr('الوقت', 'Time'),
+                  fmtMin(value.hour * 60 + value.minute), () async {
+                final r = await _pickTimeOnly(value, title);
+                if (r != null) onChange(r);
+              }),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   void _save() {
@@ -3214,13 +3267,31 @@ class _TaskSheetState extends State<TaskSheet> {
             fieldBox(p, tr('ملاحظة (اختياري)', 'Note (optional)'), Icons.notes,
                 note, '',
                 maxLines: 3),
-            _label(p, tr('المنبّه والإشعار', 'Alarm and notification')),
-            _tile(p, Icons.alarm, tr('وقت الرنين الذي تحدده', 'Ring time you choose'),
-                dateTimeText(alarmAt), _pickAlarm),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: p.cardDeco(r: 18),
+              child: _alarmBox(
+                p,
+                icon: Icons.alarm,
+                title: kind == 'assignment'
+                    ? tr('منبّه التكليف', 'Assignment alarm')
+                    : tr('منبّه الاختبار', 'Exam alarm'),
+                subtitle: tr(
+                    'يرنّ ويظهر الإشعار في الوقت الذي تحدده، ولا يمكن إلغاؤه.',
+                    'Rings and notifies at the time you choose. It cannot be turned off.'),
+                value: alarmAt,
+                onChange: (v) => setState(() {
+                  alarmAt = v;
+                  alarmCustom = true;
+                  _syncDefaults();
+                  error = null;
+                }),
+              ),
+            ),
             const SizedBox(height: 14),
             Container(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-              decoration: p.cardDeco(r: 16),
+              decoration: p.cardDeco(r: 18),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -3238,21 +3309,21 @@ class _TaskSheetState extends State<TaskSheet> {
                     }),
                   ),
                   if (studyOn)
-                    _tile(
-                        p,
-                        Icons.menu_book,
-                        tr('وقت تذكير المذاكرة', 'Study reminder time'),
-                        dateTimeText(studyAt),
-                        _pickStudy),
+                    _alarmBox(
+                      p,
+                      icon: Icons.menu_book,
+                      title: tr('وقت تذكير المذاكرة', 'Study reminder time'),
+                      subtitle: tr('منبّه ثانٍ يسبق المنبّه الأول.',
+                          'A second alarm that comes before the first one.'),
+                      value: studyAt,
+                      onChange: (v) => setState(() {
+                        studyAt = v;
+                        studyCustom = true;
+                        error = null;
+                      }),
+                    ),
                 ],
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                  tr('يرنّ المنبّه ويظهر الإشعار في الوقت الذي تحدده، ولا يمكن إلغاؤه. وإن فعّلت تذكير المذاكرة فسيصلك منبّه آخر في وقت أبكر تحدده أنت.',
-                      'The alarm and notification fire at the time you choose and cannot be turned off. If you enable the study reminder, a second earlier alarm will ring at the time you choose.'),
-                  style: TextStyle(fontSize: 13, color: p.faint, height: 1.4)),
             ),
             if (error != null)
               Padding(
